@@ -1,5 +1,12 @@
 # FNV_REngine
 
+## Comparer les plugins et vérifier une sauvegarde
+
+`cargo run --release -- --data "D:\Jeux\FalloutNV\Data" plugins plugins.html`
+crée un [rapport interactif hors ligne](outils/PLUGINS.md). Ouvrez-le pour
+prévoir les effets du retrait d’un mod, comparer deux ordres ou retrouver les
+plugins manquants d’une sauvegarde FOS v48. La simulation laisse le profil intact.
+
 ## Nouvelle partie
 
 Le moteur lit les données de Fallout New Vegas depuis l’installation Steam locale.

@@ -1,0 +1,989 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; connect-src 'none'">
+<title>Conflits de plugins · REngine</title>
+<style>
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+:root{--ink:#162e33;--dim:#546870;--nav:#0d2c30;--line:#dbe3e3;--mint:#006e5f;--pale:#e1f4ef;--warn:#99400c;--warm:#fff2de;--violet:#6642a1;--red:#a43140;--paper:#fff;--sub:#f5f8f8;--mono:ui-monospace,Consolas,"Liberation Mono",monospace}
+body{background:#f1f5f5;color:var(--ink);margin:0;font:15px/1.48 -apple-system,BlinkMacSystemFont,"Segoe UI",Arial,sans-serif}
+h1,h2,h3,p{margin:0}
+h1,h2,h3{line-height:1.17}
+h1{font-size:clamp(1.78rem,3.3vw,2.35rem);letter-spacing:-.042em}
+h2{font-size:1.13rem;letter-spacing:-.018em}
+button,input,select{font:inherit;color:inherit}
+button,select,summary,input[type=checkbox],input[type=file]{cursor:pointer}
+button{background:none;border:0;padding:0}
+button:disabled{cursor:default;opacity:.44}
+input:focus-visible,button:focus-visible,summary:focus-visible,select:focus-visible,a:focus-visible{outline:3px solid #2674cb;outline-offset:3px}
+button:focus-visible,summary:focus-visible{position:relative;z-index:1}
+code{font-family:var(--mono);font-size:.9em}
+.skip{position:absolute;left:-10000px;top:8px;padding:10px 16px;background:white;color:var(--ink)}
+.skip:focus{left:12px;z-index:9}
+svg{flex-shrink:0;vertical-align:middle;width:18px;height:18px;stroke:currentColor;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+.wrap{max-width:1540px;width:calc(100% - clamp(32px,8vw,128px));margin:auto}
+header{background:var(--nav);color:#f2fffb}
+nav,.brand,.btn,.cluster,.right,.apart,.chip,.icon,.risk,.subline,.vline,.toggle,.toolbar,.name,.zoom,.marker,.split{display:flex;align-items:center}
+nav{gap:24px;height:67px;font-size:.89rem}
+.brand{font-weight:740;font-size:1.32rem;letter-spacing:-.035em;gap:12px}
+.brand svg{width:31px;height:31px;stroke:none;fill:#7de4cd}
+.brand svg path:nth-child(2){opacity:.76}
+.brand svg path:nth-child(3){opacity:.53}
+#label{border-left:1px solid #426164;padding-left:22px;color:#d3e4e5}
+.local{margin-left:auto;color:#bfdfd7;display:flex;align-items:center;gap:8px}
+.local:before{content:"";width:8px;height:8px;background:#75e4bd;border-radius:50%}
+#help{color:#effefb;display:flex;align-items:center;gap:8px;padding:8px 0}
+#help:hover{text-decoration:underline}
+.apart,.split{justify-content:space-between;gap:12px}
+.cluster,.right{gap:10px;flex-wrap:wrap}
+.right{justify-content:flex-end}
+.split{padding:32px 0 27px;flex-wrap:wrap;gap:18px}
+.split p{color:var(--dim);margin-top:6px}
+.btn,select,.query{min-height:41px;border-radius:8px;border:1px solid #cad7d7;background:white;font-size:.9rem}
+.btn{gap:8px;justify-content:center;padding:8px 14px;font-weight:630}
+.btn:hover:enabled,.icon:hover:enabled{background:#ebf4f3;border-color:#a1baba;color:#065e56}
+.btn.main{background:var(--mint);color:white;border-color:var(--mint)}
+.btn.main:hover:enabled{background:#03554b;color:white}
+.icon{width:32px;height:32px;flex-shrink:0;justify-content:center;border-radius:6px}
+.link{font-size:.87rem;font-weight:630;color:var(--mint);padding:6px 2px}
+.link:hover:enabled{text-decoration:underline}
+.subline{gap:8px;font-size:.85rem;color:var(--dim)}
+main{padding-bottom:40px}
+.workspace{display:grid;grid-template-columns:minmax(290px,25%) minmax(0,1fr);gap:21px;align-items:start}
+.panel{background:var(--paper);border:1px solid var(--line);border-radius:14px;box-shadow:0 2px 3px #0d2c3004;min-width:0}
+.side{position:sticky;top:12px;min-width:0}
+.side-top{padding:19px 18px 14px}
+.side-top .subline{margin-top:6px;display:block}
+.side-actions{border-top:1px solid var(--line);padding:12px 16px;display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap}
+#order{list-style:none;margin:0;padding:0;max-height:max(270px,calc(100vh - 361px));overflow:auto;overscroll-behavior:contain}
+#order li{border-top:1px solid #e7ecec;padding:12px 11px 12px 16px;display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:5px}
+#order li:focus-within{background:#f8fafc}
+#order li.blocked{background:#fff9f0}
+.toggle{align-items:flex-start;cursor:pointer;gap:10px;min-width:0}
+.toggle input{appearance:auto;flex-shrink:0;accent-color:var(--mint);width:17px;height:17px;margin:2px 0}
+.line-text{display:block;min-width:0;overflow-wrap:anywhere}
+.line-text strong{font-size:.94rem;letter-spacing:-.01em}
+.line-text small{font-size:.78rem;display:block;color:var(--dim);margin-top:3px}
+.blocked .line-text small{color:var(--warn);font-weight:600}
+.off .line-text strong{color:var(--dim);font-weight:500}
+.move{display:flex;align-items:center;color:var(--dim)}
+.move .icon{width:28px;height:32px}
+.move svg{width:16px}
+#order .rank{display:inline;font:600 .76rem var(--mono);color:var(--mint);margin-right:7px}
+#alert{background:#fff7ed;color:#774015;font-size:.86rem;border-radius:8px;padding:12px 14px;border:1px solid #ecd7b8;margin:14px 0 0}
+#alert summary{font-weight:650}
+#alert ul{margin:10px 0 0;padding-left:18px;word-break:break-word}
+#alert li+li{margin-top:4px}
+#alert p{margin-top:8px}
+#content{min-width:0}
+#fos{padding:14px 20px;margin-bottom:20px;border-left:4px solid #bf721b}
+#fos.same{border-color:var(--line);border-left-color:var(--mint)}
+#fosState{font-weight:620;color:var(--warn)}
+#fos.same #fosState{color:var(--mint)}
+#fosNotices{list-style:none;margin:0;padding:0}
+#fosNotices li{font-size:.9rem;margin-top:5px;overflow-wrap:anywhere;max-height:120px;overflow:auto}
+#fos .subline{margin:12px 0 3px;display:block}
+.fos-actions{flex-wrap:wrap;gap:9px;margin-top:4px}
+#fos .apart h2{font-size:1.06rem}
+.tiles{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px}
+.tile{border:1px solid var(--line);background:white;text-align:left;padding:14px 15px;min-width:0;display:flex;flex-direction:column;align-items:flex-start;gap:5px;border-radius:12px}
+.tile strong{font-size:clamp(1.43rem,2vw,1.84rem);letter-spacing:-.035em;line-height:1.2;font-variant-numeric:tabular-nums}
+.tile:hover{border-color:#80aba9}
+.tile[aria-pressed=true]{background:var(--nav);border-color:var(--nav);color:white}
+.tile span{font-size:.85rem;font-weight:610;line-height:1.24;overflow-wrap:anywhere}
+.tile span:before,.marker:before{content:"";display:inline-block;margin-right:7px;width:8px;height:8px;border-radius:50%;background:var(--tone);flex-shrink:0}
+.tile:nth-child(1){--tone:#58c6ab}.tile:nth-child(2){--tone:#ab82dc}.tile:nth-child(3){--tone:#e97176}.tile:nth-child(4){--tone:#419acd}.tile:nth-child(5){--tone:#e4a245}
+.track{padding:12px 17px;margin:15px 0;background:#e0efec;border:1px solid #cadeda;border-radius:10px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.track span{font-size:.88rem;overflow-wrap:anywhere}
+.track strong{color:#005d50}
+.track .link{display:flex;align-items:center;gap:5px}
+#ledger{margin-top:15px}
+#ledger .top{padding:18px 19px 14px}
+#ledger .top .apart{flex-wrap:wrap}
+#tally{font-variant-numeric:tabular-nums;font-size:.86rem;color:var(--dim)}
+.toolbar{gap:10px;margin-top:15px;display:grid;grid-template-columns:minmax(0,1fr) minmax(140px,27%) minmax(126px,17%)}
+.query{display:flex;align-items:center;padding:0 11px;gap:9px;color:var(--dim);min-width:0}
+.query input{min-width:0;width:100%;border:0;outline:none;background:none;color:var(--ink);font-size:1rem}
+.query:focus-within{outline:2px solid #2674cb;outline-offset:2px}
+.query input::placeholder{color:#627278;font-size:.9rem}
+select{max-width:100%;min-width:0;width:100%;padding:6px 11px;text-overflow:ellipsis}
+#impact{border:1px solid #d2e5e0;background:#f3f9f7;padding:13px 15px;border-radius:9px;margin-top:14px;font-size:.9rem;overflow-wrap:anywhere;line-height:1.5}
+#impactTitle{font-size:1rem;margin:0}
+#impact p{margin:6px 0 0}
+#impact .btn{padding:7px 11px;background:white;color:var(--mint)}
+#impact .btn:hover{background:var(--pale)}
+#parents{color:var(--dim);font-size:.85rem}
+#consequences{padding-left:1.3em;margin:6px 0 0}
+#consequences:empty{display:none}
+#duel{border:1px solid #e2eaeb;border-radius:9px;background:#f7f9fa;padding:10px 14px;display:flex;gap:7px;align-items:center;flex-wrap:wrap;font-size:.86rem;text-align:left;margin-top:13px;max-width:100%;overflow-wrap:anywhere}
+#duel span{font-weight:620}
+#duel svg{color:#637978;width:16px}
+#duel[aria-pressed=true]{background:#ecf0fd;border-color:#908ece}
+#duel:hover{border-color:#839a9b}
+#duel small{font-size:.8rem;color:var(--violet);font-weight:630}
+.table-head,.chain>summary{display:grid;grid-template-columns:minmax(144px,1.05fr) repeat(2,minmax(0,1fr)) 78px 18px;align-items:center;gap:12px;padding:13px 19px}
+.table-head{background:var(--sub);color:var(--dim);font-weight:620;font-size:.77rem;padding-top:10px;padding-bottom:10px;border-top:1px solid var(--line)}
+.chain{border-top:1px solid #e2e9e9;overflow-wrap:anywhere}
+.chain>summary{list-style:none;font-size:.9rem;cursor:pointer}
+.chain>summary::-webkit-details-marker{display:none}
+.chain>summary:hover,.chain[open]>summary{background:#f1f9f7}
+.chain[open]>summary .chevron{transform:rotate(180deg)}
+.chain>summary:focus-visible{outline-offset:-4px}
+.object code{color:var(--ink);font-weight:700;font-size:.89rem;letter-spacing:.015em}
+.object small,.result small{display:block;font-size:.8rem;color:var(--dim);margin-top:2px}
+.object .type{display:inline-block;text-align:center;font:600 .73rem var(--mono);background:#ebf0f1;border-radius:4px;margin-right:8px;padding:3px 6px;color:#30535b}
+.result{min-width:0}
+.result.current{font-weight:640}
+.result small{font-weight:560}
+.result small.changed{color:#116092}.result small.removed{color:var(--red)}.result small.warn{color:#955000}
+.chip{border-radius:6px;padding:4px 9px;font-weight:620;gap:7px;justify-self:start;font-size:.78rem}
+.chip.multi{background:#f2ebfb;color:#604091}
+.chip.normal{background:#e7f5f2;color:#0c6559}
+.chip.danger{background:#fcecef;color:var(--red)}
+.chip.dim{background:#edf1f2;color:var(--dim)}
+.chip.check{background:var(--warm);color:var(--warn)}
+.chevron{color:#486367}
+.trail{background:#f8fbfa;padding:14px 22px 18px;font-size:.88rem;box-shadow:inset 3px 0 #69bca7}
+.trail p{color:var(--dim);margin-bottom:10px}
+.trail ol{list-style:none;margin:0;padding:0}
+.trail li{display:grid;grid-template-columns:38px minmax(0,1fr) minmax(130px,.9fr) minmax(110px,1fr);align-items:center;gap:9px 15px;padding:9px 0}
+.trail li+li{border-top:1px dashed #dae4e3}
+.trail li.winner{font-weight:630;color:#00695b}
+.trail li.dim{color:#536770}
+.trail .slot{font:600 .82rem var(--mono);text-align:center;border:1px solid #bdd2d0;border-radius:5px;background:white;padding:4px 0}
+.trail .choice{justify-self:end;text-align:right}
+.trail small{display:block;font-size:.82rem;color:var(--dim);font-weight:460}
+.empty{padding:46px 16px;text-align:center;color:var(--dim);border-top:1px solid var(--line)}
+#pager{border-top:1px solid var(--line);padding:12px 18px;font-size:.9rem;flex-wrap:wrap}
+#note{margin:12px 2px 0;color:var(--dim);font-size:.845rem}
+#toast{position:fixed;left:50%;transform:translateX(-50%);bottom:24px;padding:13px 20px;max-width:90%;width:max-content;box-shadow:0 4px 24px #152d3226;color:white;background:var(--nav);border-radius:9px;z-index:3}
+dialog{border:1px solid #b5cacb;color:var(--ink);width:min(540px,94%);border-radius:16px;max-height:88vh;padding:24px}
+dialog::backdrop{background:#102a3066}
+dialog h2{font-size:1.32rem}
+dialog h3{font-size:1rem;margin:18px 0 6px}
+dialog p{margin:10px 0 15px;color:var(--dim);overflow-wrap:anywhere}
+dialog p:last-child{margin-bottom:0}
+dialog label{display:block;margin:18px 0 7px;font-size:.925rem;font-weight:650}
+dialog input[type=file]{width:100%;padding:16px 12px;border-radius:9px;border:1px dashed #829d9f;font-size:.9rem}
+dialog input::file-selector-button{background:#ecf4f4;color:#123a3d;font:inherit;border-radius:6px;border:0;padding:7px 11px;margin-right:10px}
+dialog .btn{min-height:44px;margin-top:12px;width:100%}
+#error{color:var(--red);background:#feeff1;padding:10px 13px;border-radius:7px}
+@media(max-width:1160px){
+.wrap{width:calc(100% - 52px)}.workspace{grid-template-columns:280px minmax(0,1fr);gap:15px}
+.tile{padding:13px 11px}.tiles{gap:7px}.tile span{font-size:.8rem}
+.table-head,.chain>summary{padding-left:15px;padding-right:15px;gap:8px;grid-template-columns:minmax(125px,1fr) repeat(2,minmax(0,1fr)) 68px 16px}
+.trail li{grid-template-columns:35px minmax(0,1fr) minmax(100px,1fr);gap:5px 12px}
+.trail .choice{grid-column:2/-1;justify-self:start;text-align:left}
+}
+@media(max-width:990px){
+.wrap{width:calc(100% - 36px)}.workspace{grid-template-columns:1fr}.side{position:static}
+#order{max-height:270px;display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+#order li:nth-child(even){border-left:1px solid var(--line)}
+.side-top{padding:14px 16px 12px}.side-actions{padding:8px 16px}.split{padding:22px 0 17px}.move .icon{width:32px;height:36px}
+.split .right{justify-content:flex-start}
+}
+@media(max-width:700px){
+#label,.local{display:none}nav{height:57px;gap:12px;justify-content:space-between}.split p{font-size:.9rem}
+.tiles{grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
+.tile{gap:3px;padding:12px}.tile:nth-last-child(-n+2){flex-direction:column;align-items:flex-start;gap:3px;grid-column:span 1}
+.tile:nth-child(5){grid-column:span 2}
+
+.tile span{font-size:.82rem}.tile strong{font-size:1.34rem}
+
+.toolbar{grid-template-columns:1fr 1fr}.query{grid-column:1/-1}
+.table-head{display:none}.chain>summary{grid-template-columns:minmax(0,1fr) minmax(0,1fr) 20px;padding:14px 16px;gap:8px}
+.object{grid-column:1/2}.object small{font-size:.8rem}.result{grid-row:2}
+.result:before{content:attr(data-label);font-weight:470;font-size:.77rem;color:var(--dim);display:block}
+.chain .chip{grid-column:2;grid-row:1}.chevron{grid-area:1/3}
+.trail{padding:12px 15px}.trail li{grid-template-columns:33px minmax(0,1fr);gap:4px 10px}
+.trail li code{grid-column:2}.trail .choice{grid-column:2}.track{padding:10px 14px}.track .cluster{gap:6px 14px}
+#ledger .top{padding:15px}.btn{padding:9px 13px}.wrap{width:calc(100% - 28px)}
+#order{grid-template-columns:1fr;max-height:244px}#order li:nth-child(even){border-left:0}#order li{padding:10px 12px 10px 15px}
+.side-actions{gap:6px 12px}.move .icon{width:36px}.move{gap:3px}
+}
+@media(max-width:520px){
+.split .right{display:grid;grid-template-columns:1fr 1fr;flex:1 0 100%;gap:9px}
+#checkFos{grid-column:span 2}
+#fos{padding:13px 16px}
+}
+@media(max-width:420px){
+.tiles{grid-template-columns:repeat(2,minmax(0,1fr))}
+.tile{padding:10px 9px}.tile span{font-size:.76rem}.tile span:before{margin-right:4px;width:6px;height:6px}
+.tile:first-child{grid-column:span 2;flex-direction:row;align-items:center;gap:11px}
+.tile:nth-child(5){grid-column:span 1}
+.tile:nth-last-child(-n+2){flex-direction:column;align-items:flex-start;gap:3px}
+.tile:nth-last-child(-n+2) span:before{display:inline-block}
+.tile:nth-last-child(-n+2) strong{font-size:1.34rem}
+select{padding:6px 5px;font-size:.84rem}
+.brand{font-size:1.18rem}.brand svg{width:27px}.btn{padding:9px 11px;font-size:.86rem}
+dialog{padding:17px}#pager{padding:11px}.btn svg{width:16px}
+.track .cluster{gap:4px 8px}
+}
+</style>
+</head>
+<body>
+<a href="#ledger" class="skip">Passer aux résultats</a>
+<header>
+<nav class="wrap" aria-label="REngine">
+<div class="brand"><svg aria-hidden="true" viewBox="0 0 32 32"><path d="M16 1 31 9 16 17 1 9Z"/><path d="m1 15 3-1.6 12 6.4 12-6.4 3 1.6-15 8Z"/><path d="m1 21 3-1.6 12 6.4 12-6.4 3 1.6-15 8Z"/></svg>REngine</div>
+<span id="label">Inspecteur de plugins</span><span class="local">Analyse locale</span>
+<button id="help" aria-haspopup="dialog"><i data-icon="help"></i>Mode d’emploi</button>
+</nav>
+</header>
+<main class="wrap">
+<div class="split">
+<div><h1>Conflits de plugins</h1><p id="description">Analyse du rapport…</p></div>
+<div class="right"><button class="btn" id="checkFos" aria-haspopup="dialog"><i data-icon="disk"></i>Vérifier une sauvegarde</button><button class="btn" id="import" aria-haspopup="dialog"><i data-icon="in"></i>Importer</button><button class="btn main" id="export" aria-haspopup="dialog"><i data-icon="out"></i>Exporter</button></div>
+</div>
+<noscript>Activez JavaScript pour explorer ce rapport hors ligne.</noscript>
+<section id="fos" class="panel" aria-labelledby="fosTitle" hidden>
+<div class="apart"><h2 id="fosTitle">Plugins de la sauvegarde</h2><button id="forget" class="icon" aria-label="Oublier la liste de la sauvegarde" title="Oublier la liste de la sauvegarde"><i data-icon="x"></i></button></div>
+<div class="apart fos-actions"><p role="status" id="fosState"></p><button id="useFos" class="btn">Simuler cet ordre</button></div>
+<ul id="fosNotices"></ul>
+<p class="subline">Les noms et l’ordre sont comparés aux plugins disponibles dans la simulation. Ce contrôle ne garantit ni leur contenu ni la compatibilité de la partie.</p>
+</section>
+<div class="workspace">
+<aside class="panel side" aria-labelledby="simulation">
+<div class="side-top">
+<div class="apart"><h2 id="simulation">Ordre simulé</h2><button type="button" id="initial" class="icon" title="Rétablir la sélection et l’ordre estimés" aria-label="Rétablir la sélection et l’ordre estimés"><i data-icon="reset"></i></button></div>
+<p id="summary" class="subline" role="status"></p>
+<details id="alert" hidden><summary id="warning"></summary><ul id="problems"></ul></details>
+</div>
+<ol id="order" aria-label="Plugins, du premier au dernier"></ol>
+<div class="side-actions"><button id="repair" class="link" title="Activer les maîtres disponibles et les placer avant leurs dépendants">Replacer les maîtres</button><button id="dates" class="link" title="Reprendre le tri par drapeau de maître et date, sans déplacer les dépendances">Par date</button></div>
+</aside>
+<div id="content">
+<div class="tiles" role="group" aria-label="Limiter les résultats par effet">
+<button class="tile" aria-pressed="true"><strong>0</strong><span>Objets suivis</span></button>
+<button class="tile" aria-pressed="false"><strong>0</strong><span>Conflits</span></button>
+<button class="tile" aria-pressed="false"><strong>0</strong><span>Suppressions</span></button>
+<button class="tile" aria-pressed="false"><strong>0</strong><span>Écarts</span></button>
+<button class="tile" aria-pressed="false"><strong>0</strong><span>À examiner</span></button>
+</div>
+<section class="track" aria-label="Comparaison de scénarios">
+<span id="reference"></span><div class="cluster"><button type="button" class="link" id="pin">Fixer la référence</button><button type="button" id="revert" class="link">Revenir à la référence</button></div>
+</section>
+<section class="panel" id="ledger" tabindex="-1" aria-labelledby="heading">
+<div class="top"><div class="apart"><h2 id="heading">Priorité des versions</h2><span id="tally" role="status"></span></div>
+<div class="toolbar">
+<label class="query"><i data-icon="search"></i><span class="sr">Rechercher un numéro d’objet, un FormID ou un plugin</span><input id="search" type="search" placeholder="FormID, objet ou plugin" autocomplete="off"></label>
+<label class="sr" for="plugin">Filtrer par plugin</label><select id="plugin"><option value="">Tous les plugins</option></select>
+<label class="sr" for="kind">Filtrer par type</label><select id="kind"><option value="">Tous les types</option></select>
+</div>
+<section id="impact" aria-labelledby="impactTitle" hidden>
+<div class="apart"><h3 id="impactTitle"></h3><button class="btn" id="tryChange"></button></div>
+<p id="parents"></p><p id="projection" role="status"></p>
+<ul id="consequences"></ul>
+</section>
+<button id="duel" aria-pressed="false" title="Voir les objets dont ces deux plugins sont les derniers concurrents" hidden></button>
+</div>
+<div class="table-head" aria-hidden="true"><span>Objet et origine</span><span>Référence</span><span>Simulation</span><span>Versions</span><span></span></div>
+<div id="results"></div>
+<div id="blank" class="empty" hidden><p id="empty-message"></p><button class="link" id="clear">Retirer les filtres</button></div>
+<div class="apart" id="pager" hidden><span id="slice"></span><div class="cluster"><button id="prev" class="btn">Précédent</button><button id="next" class="btn">Suivant</button></div></div>
+</section>
+<p id="note">Estimation par en-têtes, drapeaux de maître et dates. Seuls les remplacements, suppressions et identifiants en double sont détaillés. Aucun plugin n’est modifié.</p>
+</div>
+</div>
+</main>
+<dialog id="guide" aria-labelledby="guideHeading">
+<div class="apart"><h2 id="guideHeading">Lire le diagnostic</h2><button class="icon" data-close aria-label="Fermer"><i data-icon="x"></i></button></div>
+<h3>Comparer deux choix</h3>
+<p>Décochez un plugin ou déplacez-le avec les flèches. Le dernier plugin actif et disponible l’emporte dans la simulation. Ouvrez une ligne pour remonter la chaîne. Les écarts comptent les résultats connus dont le fournisseur final a changé ou disparu.</p>
+<p>Fixez la référence pour mémoriser votre premier choix, puis essayez un autre ordre. La référence reste en mémoire jusqu’à la fermeture de la page. Exportez un scénario pour la conserver.</p>
+<p>Choisissez un nom dans « Tous les plugins » pour prévoir les effets d’un retrait ou d’une activation. La prévision porte sur tous les objets suivis, même ceux masqués par un filtre. Elle indique aussi quels autres plugins deviendraient indisponibles ou seraient rétablis.</p>
+<h3>Reprendre une partie</h3>
+<p>Choisissez un fichier FOS v48 pour comparer ses noms de plugins à ceux de la simulation. Les différences d’ordre concernent les fichiers communs. « Simuler cet ordre » reprend les plugins de la sauvegarde si tous ont été retrouvés. Les blocages de dépendances restent visibles. Le bouton de fermeture oublie la liste sans changer la simulation.</p>
+<h3>Pourquoi les numéros diffèrent</h3>
+<p>Un objet est identifié par son fichier d’origine et six chiffres hexadécimaux. Les deux premiers chiffres d’un FormID sur disque désignent un emplacement dans la liste des maîtres de son plugin. Ils peuvent changer sans que l’objet change.</p>
+<h3>Comprendre les alertes</h3>
+<p>Un conflit signifie qu’au moins deux plugins actifs modifient un même objet. Un correctif volontaire peut donc figurer dans cette liste. Une suppression est le drapeau de retrait de la dernière version active.</p>
+<p>Un type contradictoire, une définition absente ou plusieurs enregistrements du même objet dans un seul plugin rendent le résultat indéterminé. Les plugins dont un maître manque ou arrive trop tard sont exclus du calcul. Un maître désactivé peut bloquer ses dépendants.</p>
+<h3>Limites de la simulation</h3>
+<p>Le rapport commence avec tous les fichiers cochés. Il utilise le drapeau TES4, les dates croissantes puis les noms à date égale, et place les dépendances en premier. Il ignore les répertoires et les liens. Un gestionnaire de mods ou une copie avec des dates modifiées peut produire un autre ordre.</p>
+<p>Le lecteur vérifie la structure et les identifiants des enregistrements. Il ne compare pas leurs champs, ne valide pas leurs corps compressés et ne prédit pas tous les effets en jeu. « Replacer les maîtres » active les dépendances disponibles et les passe avant leurs utilisateurs. Les ressources BSA relèvent de la commande <code>audit</code> quand elle est disponible.</p>
+</dialog>
+<dialog id="importer" aria-labelledby="importHeading">
+<div class="apart"><h2 id="importHeading">Importer une sélection</h2><button data-close class="icon" aria-label="Fermer"><i data-icon="x"></i></button></div>
+<label for="mode">Type de fichier</label>
+<select id="mode"><option value="active">Sélection de plugins · plugins.txt</option><option value="ordered">Ordre personnalisé · liste TXT</option><option value="fos">Sauvegarde PC · FOS v48</option><option value="scenario">Scénario REngine · JSON</option></select>
+<p id="hint"></p>
+<label for="file">Fichier local</label><input id="file" type="file" accept=".txt,.json" aria-describedby="hint error">
+<p id="error" role="alert" hidden></p>
+<button type="button" id="apply" class="btn main">Charger dans la simulation</button>
+</dialog>
+<dialog id="exporter" aria-labelledby="exportHeading">
+<div class="apart"><h2 id="exportHeading">Exporter la simulation</h2><button class="icon" data-close aria-label="Fermer"><i data-icon="x"></i></button></div>
+<p>Les fichiers créés sur cet appareil contiennent les noms des plugins. Vérifiez ces noms avant de communiquer votre résultat.</p>
+<h3>Reprendre plus tard</h3>
+<p>Le scénario conserve la référence et la simulation, avec les plugins sélectionnés dans chacun des deux ordres.</p>
+<button class="btn main" id="save"><i data-icon="out"></i>Enregistrer le scénario</button>
+<h3>Relire les changements</h3>
+<p id="exportNote"></p>
+<button class="btn" id="differences"><i data-icon="out"></i>Télécharger les écarts</button>
+</dialog>
+<output role="status" id="toast" hidden></output>
+<script id="inventory" type="application/json"><!--INVENTAIRE--></script>
+<script id="model">
+// Le fichier courant suit ses maîtres dans la table locale. Le lecteur Rust
+// a déjà traduit les indices locaux des FormID en identités de plugins.
+function createModel(data) {
+  const {plugins, forms}=data, n=plugins.length
+  const initial=()=>({order:data.order.slice(), enabled:plugins.map(()=>true)})
+  const clone=s=>({order:s.order.slice(),enabled:s.enabled.slice()})
+  const names=new Map()
+  plugins.forEach((p,i)=>{
+    const key=p.name.toUpperCase()
+    names.set(key,names.has(key)?null:i)
+  })
+  function lookup(name){
+    const i=names.get(name.toUpperCase())
+    if(i==null) throw Error('Nom absent ou ambigu dans ce rapport · '+name.slice(0,150))
+    return i
+  }
+  // Deux fichiers actifs ayant besoin du même maître partagent une seule
+  // occurrence de celui-ci. Une référence circulaire reste bloquée.
+  function repair(state){
+    // Réactiver les maîtres avant de déplacer des lignes permet de garder
+    // leur position quand l'ordre initial était déjà correct.
+    const enabled=state.enabled.slice(), queue=state.order.filter(i=>enabled[i])
+    for(const i of queue){
+      if(plugins[i].problem)continue
+      for(const {plugin:d} of plugins[i].masters){
+        if(d!==null&&!enabled[d]){enabled[d]=true;queue.push(d)}
+      }
+    }
+    const seen=new Set(), order=[]
+    const visit=i=>{
+      if(seen.has(i))return
+      seen.add(i)
+      if(enabled[i]&&!plugins[i].problem) for(const {plugin:d} of plugins[i].masters){
+        if(d!==null)visit(d)
+      }
+      order.push(i)
+    }
+    state.order.forEach(visit)
+    return {enabled,order}
+  }
+  function resolve(state,baseline=null){
+    const ranks=new Int32Array(n).fill(-1), issues=Array(n).fill('')
+    const pos=new Int32Array(n)
+    state.order.forEach((p,i)=>{pos[p]=i})
+    let live=0,blocked=0
+    for(const i of state.order){
+      const p=plugins[i]
+      if(!state.enabled[i])continue
+      let reason=p.problem||''
+      if(!reason)for(const m of p.masters){
+        const d=m.plugin
+        if(d===null){reason='Maître absent · '+m.name;break}
+        if(!state.enabled[d]){reason='Maître désactivé · '+plugins[d].name;break}
+        if(pos[d]>=pos[i]){reason='Maître placé après · '+plugins[d].name;break}
+        if(ranks[d]<0){reason='Maître indisponible · '+plugins[d].name;break}
+      }
+      if(!reason&&live>=255)reason='Limite de 255 indices de simulation'
+      if(reason){issues[i]=reason;blocked++}
+      else ranks[i]=live++
+    }
+    // Un indice de source >= 0 désigne la version retenue. -1 signifie
+    // aucune version active et -2 un résultat impossible à départager.
+    const winners=new Int32Array(forms.length).fill(-1), flags=new Uint8Array(forms.length)
+    const pairs=new Int32Array(forms.length).fill(-1), pairCounts=new Map()
+    const stats=[forms.length,0,0,0,0], wins=new Uint32Array(n)
+    for(let i=0;i<forms.length;i++){
+      const f=forms[i]
+      let kind='',last=-1,first=-1,second=-1,deleted=false,found=false,ambiguous=false
+      // Les versions arrivent groupées par source, même en cas de doublon.
+      for(const v of f.versions){
+        const s=v.source
+        if(ranks[s]<0)continue
+        if(last===s||(kind!==''&&kind!==v.kind))ambiguous=true
+        if(s===f.origin)found=true
+        last=s;kind=v.kind
+        if(first<0||ranks[s]>ranks[first]){
+          second=first;first=s;deleted=v.deleted
+        }else if(second<0||ranks[s]>ranks[second])second=s
+      }
+      if(first>=0&&(!found||ambiguous)){
+        winners[i]=-2
+        flags[i]|=8; stats[4]++
+        continue
+      }
+      winners[i]=first
+      if(first>=0)wins[first]++
+      if(second>=0&&second!==f.origin&&first!==f.origin){
+        flags[i]|=1; stats[1]++
+        const pair=second*n+first
+        pairs[i]=pair
+        pairCounts.set(pair,(pairCounts.get(pair)||0)+1)
+      }
+      if(deleted){flags[i]|=2;stats[2]++}
+      if(baseline&&baseline.winners[i]!==-2&&baseline.winners[i]!==first){
+        flags[i]|=4;stats[3]++
+      }
+    }
+    return {ranks,pos,issues,live,blocked,winners,flags,stats,wins,pairs,pairCounts}
+  }
+  // Projection locale avant d'agir. Recalculer tout l'ordre inclut les
+  // dépendants indirects et les effets éventuels de la limite d'indices.
+  function predict(state,resolved,id){
+    const next=clone(state)
+    next.enabled[id]=!next.enabled[id]
+    const future=resolve(next,resolved)
+    const lost=[],gained=[]
+    for(const i of state.order){
+      if(i===id)continue
+      if(resolved.ranks[i]>=0&&future.ranks[i]<0)lost.push(i)
+      if(resolved.ranks[i]<0&&future.ranks[i]>=0)gained.push(i)
+    }
+    let disappear=0,uncertain=0,fixed=0
+    for(let i=0;i<forms.length;i++){
+      const a=resolved.winners[i], b=future.winners[i]
+      if(a===b)continue
+      if(a===-2)fixed++
+      else if(b===-2)uncertain++
+      else if(b===-1)disappear++
+    }
+    return {changes:future.stats[3],disappear,lost,gained,uncertain,fixed,issue:future.issues[id]}
+  }
+  function parseText(text,ordered){
+    const lines=text.replace(/^\uFEFF/,'').split(/\r\n?|\n/).map(s=>s.trim())
+      .filter(s=>s&&!s.startsWith('#')&&!s.startsWith(';'))
+    const stars=lines.some(s=>s.startsWith('*'))
+    const picked=new Set(),specified=[],enabled=Array(n).fill(false)
+    for(const line of lines){
+      const name=line.replace(/^\*/,'').trim()
+      if(!/\.(esp|esm)$/i.test(name))throw Error('Nom de plugin attendu · '+line.slice(0,100))
+      const i=lookup(name)
+      if(picked.has(i))throw Error('Plugin cité deux fois · '+plugins[i].name)
+      picked.add(i); specified.push(i); enabled[i]=!stars||line.startsWith('*')
+    }
+    if(!specified.length)throw Error('La liste ne contient aucun plugin.')
+    const order=ordered?specified.concat(data.order.filter(i=>!picked.has(i))):data.order.slice()
+    return {order,enabled}
+  }
+  function save(baseline,current){
+    const encode=s=>({
+      order:s.order.map(i=>plugins[i].name),
+      enabled:s.order.filter(i=>s.enabled[i]).map(i=>plugins[i].name)
+    })
+    return {format:'rengine-scenario-1',baseline:encode(baseline),current:encode(current)}
+  }
+  function load(obj){
+    if(obj?.format!=='rengine-scenario-1')throw Error('Format de scénario inconnu.')
+    const decode=s=>{
+      if(!Array.isArray(s?.order)||s.order.length!==n||!Array.isArray(s.enabled)||s.enabled.length>n||
+         !s.order.every(x=>typeof x==='string')||!s.enabled.every(x=>typeof x==='string'))
+        throw Error('Le scénario doit décrire exactement les mêmes plugins.')
+      const order=s.order.map(lookup), active=new Set(s.enabled.map(lookup))
+      if(new Set(order).size!==n||active.size!==s.enabled.length)throw Error('Plugin en double dans le scénario.')
+      return {order,enabled:plugins.map((_,i)=>active.has(i))}
+    }
+    return {current:decode(obj.current),baseline:decode(obj.baseline)}
+  }
+  function inspectSave(list,state,resolved){
+    const missing=[],inactive=[],blocked=[],extra=[],moved=[],linked=[],expected=new Set()
+    for(const name of list){
+      const id=names.get(name.toUpperCase())
+      if(id==null){missing.push(name);continue}
+      expected.add(id)
+      if(!state.enabled[id])inactive.push(name)
+      else if(resolved.ranks[id]<0)blocked.push(name)
+      else linked.push(id)
+    }
+    const shared=[]
+    for(const id of state.order){
+      if(resolved.ranks[id]<0)continue
+      if(expected.has(id))shared.push(id)
+      else extra.push(plugins[id].name)
+    }
+    // Comparer les rangs relatifs des fichiers communs. Un seul manque
+    // en début de liste ne doit pas signaler une permutation de tous les autres.
+    linked.forEach((id,i)=>{if(shared[i]!==id)moved.push(plugins[id].name)})
+    const match=![missing,inactive,blocked,extra,moved].some(a=>a.length)
+    const scenario=missing.length?null:{
+      order:list.map(name=>names.get(name.toUpperCase())).concat(data.order.filter(i=>!expected.has(i))),
+      enabled:plugins.map((_,i)=>expected.has(i))
+    }
+    return {missing,inactive,blocked,extra,moved,match,scenario}
+  }
+  return {initial,clone,repair,resolve,predict,parseText,save,load,inspectSave}
+}
+// FOS PC v48, en cohérence avec src/saves/fos.rs. Sauter les champs du
+// personnage, la capture RGB et les données de partie. Ne garder que la liste.
+async function readSave(file){
+  const invalid=()=>{throw Error('Liste de plugins FOS tronquée ou incohérente.')}
+  async function read(offset,size){
+    if(offset+size>file.size)invalid()
+    const bytes=await file.slice(offset,offset+size).arrayBuffer()
+    if(bytes.byteLength!==size)invalid()
+    return new DataView(bytes)
+  }
+  const head=await read(0,20)
+  if(new TextDecoder().decode(new Uint8Array(head.buffer,0,11))!=='FO3SAVEGAME'||
+     head.getUint32(15,true)!==48||head.getUint8(19)!==124){
+    throw Error('Sauvegarde PC New Vegas au format FOS v48 attendue.')
+  }
+  const length=head.getUint32(11,true)
+  if(length<107||length>512*1024)invalid()
+  const size=await read(84,11)
+  if([0,5,10].some(i=>size.getUint8(i)!==124))invalid()
+  const w=size.getUint32(1,true),h=size.getUint32(6,true)
+  if(!w||!h||w>4096||h>4096)invalid()
+  const after=15+length+w*h*3
+  const descriptor=await read(after,5), n=descriptor.getUint32(1,true)
+  if(n<2||n>1024*1024||after+5+n+32>file.size)invalid()
+  const table=await read(after+5,n),count=table.getUint8(0)
+  if(!count||table.getUint8(1)!==124)invalid()
+  const names=[],seen=new Set(), decoder=new TextDecoder('windows-1252')
+  let pos=2
+  for(let i=0;i<count;i++){
+    if(pos+4>n)invalid()
+    const len=table.getUint16(pos,true)
+    if(!len||len>1024||pos+4+len>n||table.getUint8(pos+2)!==124||table.getUint8(pos+3+len)!==124)invalid()
+    const name=decoder.decode(new Uint8Array(table.buffer,pos+3,len))
+    if(!/\.(esp|esm)$/i.test(name)||/[/\\:\x00-\x1f\x7f]/.test(name)||seen.has(name.toUpperCase()))invalid()
+    seen.add(name.toUpperCase())
+    names.push(name);pos+=4+len
+  }
+  if(pos!==n||names[0].toUpperCase()!=='FALLOUTNV.ESM')invalid()
+  return names
+}
+</script>
+<script>
+'use strict'
+const $=id=>document.getElementById(id)
+const icons={
+  disk:'M4 3h12l5 5v13H3V3zM8 3v6h8V3M7 21v-8h10v8',
+  up:'M12 20V4m-7 7 7-7 7 7',down:'M12 4v16m-7-7 7 7 7-7',
+  in:'M12 4v12m-5-5 5 5 5-5M4 16v4h16v-4',
+  out:'M12 16V4m-5 5 5-5 5 5M4 16v4h16v-4',
+  help:'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M9 9a3 3 0 1 1 4 3q-1 .5-1 2M12 17h.01',
+  reset:'M4 3v6h6M4.5 9a8 8 0 1 1 0 6',x:'M5 5l14 14M19 5 5 19',
+  search:'M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0m-2 5 6 6',
+  arrow:'M3 12h18M15 6l6 6-6 6',chevron:'M5 9l7 7 7-7'
+}
+function icon(name){
+  const ns='http://www.w3.org/2000/svg',svg=document.createElementNS(ns,'svg')
+  const path=document.createElementNS(ns,'path')
+  svg.setAttribute('viewBox','0 0 24 24')
+  svg.setAttribute('aria-hidden','true')
+  path.setAttribute('d',icons[name])
+  svg.append(path)
+  return svg
+}
+document.querySelectorAll('[data-icon]').forEach(i=>i.replaceWith(icon(i.dataset.icon)))
+function el(tag,cls,text){
+  const e=document.createElement(tag)
+  if(cls)e.className=cls
+  if(text!=null)e.textContent=text
+  return e
+}
+const count=new Intl.NumberFormat('fr-FR')
+const fmt=n=>count.format(n)
+const hex=(v,size=6)=>v.toString(16).toUpperCase().padStart(size,'0')
+const number=(n,unit)=>fmt(n)+' '+unit+(n>1?'s':'')
+const fold=s=>s.toUpperCase().normalize('NFD').replace(/\p{M}/gu,'')
+async function unpack(){
+  let report=JSON.parse($('inventory').textContent)
+  $('inventory').remove()
+  if(typeof report.gzip_hex==='string'){
+    if(typeof DecompressionStream==='undefined')throw Error('Ce grand rapport demande un navigateur récent avec décompression gzip.')
+    const hex=report.gzip_hex
+    if(hex.length%2)throw Error('Bloc comprimé incomplet.')
+    const bytes=new Uint8Array(hex.length/2)
+    for(let i=0;i<bytes.length;i++)bytes[i]=Number.parseInt(hex.slice(2*i,2*i+2),16)
+    const stream=new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))
+    report=await new Response(stream).json()
+  }
+  if(report.format!=='rengine-plugins-1')throw Error('Format du relevé inconnu.')
+  return report
+}
+function start(data){
+const {plugins,forms}=data, lab=createModel(data)
+const names=plugins.map(p=>fold(p.name))
+const tiles=[...document.querySelectorAll('.tile')]
+let current=lab.initial(), baseline=lab.initial(), ref=lab.resolve(baseline)
+let result, filter=0, page=0, pair=-1, best=-1, matches=[], timer
+const pageSize=30
+function notify(message){
+  clearTimeout(timer);$('toast').textContent=message;$('toast').hidden=false
+  timer=setTimeout(()=>$('toast').hidden=true,3800)
+}
+let fos=null
+const total=plugins.reduce((sum,p)=>sum+p.records,0)
+$('description').textContent=number(plugins.length,'plugin')+' · '+number(total,'enregistrement')+' · Simulation sans écriture'
+for(let i=0;i<plugins.length;i++)$('plugin').add(new Option(plugins[i].name,String(i)))
+const types=new Set()
+for(const f of forms)for(const v of f.versions)types.add(v.kind)
+for(const type of [...types].sort())$('kind').add(new Option(type,type))
+function reorder(id,step){
+  const at=current.order.indexOf(id),next=at+step
+  if(next<0||next>=plugins.length)return
+  current.order.splice(at,1); current.order.splice(next,0,id)
+  recalc()
+  const row=controls[id],btn=step>0?row.down:row.up
+  ;(btn.disabled?row.check:btn).focus({preventScroll:true})
+  row.li.scrollIntoView({block:'nearest'})
+}
+const controls=plugins.map((p,i)=>{
+  const li=el('li'), label=el('label','toggle'),box=el('span','line-text')
+  const check=el('input'),meta=el('small'),slot=el('span','rank')
+  check.type='checkbox'
+  check.setAttribute('aria-label',p.name)
+  check.setAttribute('aria-describedby','meta-'+i)
+  meta.id='meta-'+i
+  check.onchange=()=>{current.enabled[i]=check.checked;recalc()}
+  box.append(slot,el('strong','',p.name),meta);label.append(check,box)
+  const move=el('div','move')
+  function button(step,dir,verb){
+    const btn=el('button','icon')
+    btn.title=verb+' '+p.name;btn.setAttribute('aria-label',btn.title)
+    btn.append(icon(dir));btn.onclick=()=>reorder(i,step)
+    move.append(btn)
+    return btn
+  }
+  const up=button(-1,'up','Monter'),down=button(1,'down','Descendre')
+  li.append(label,move)
+  return {li,check,meta,slot,up,down}
+})
+let lastOrder=''
+function updateOrder(){
+  const list=$('order'), key=current.order.join(',')
+  if(lastOrder!==key){
+    const top=list.scrollTop
+    list.replaceChildren(...current.order.map(i=>controls[i].li))
+    list.scrollTop=top;lastOrder=key
+  }
+  const alerts=[]
+  current.order.forEach((i,j)=>{
+    const p=plugins[i], c=controls[i], issue=result.issues[i], active=result.ranks[i]>=0
+    c.check.checked=current.enabled[i]
+    c.up.disabled=j===0; c.down.disabled=j===plugins.length-1
+    c.li.className=active?'':issue?'blocked':'off'
+    c.slot.textContent=active?hex(result.ranks[i],2):'–'
+    const description=p.master?'Maître':'Plugin'
+    const deps=p.masters.map(d=>d.name).join(', ')
+    c.li.title=fmt(result.wins[i])+' des versions suivies retenues'+' · '+(deps?'Dépend de '+deps:'Sans dépendance')
+    c.meta.textContent=issue||(!current.enabled[i]?'Désactivé':
+      description+' · '+number(p.records,'entrée'))
+    if(issue)alerts.push(p.name+' · '+issue)
+    if(!current.enabled[i])return
+    if(p.unresolved)alerts.push(p.name+' · '+fmt(p.unresolved)+' identifiant(s) hors table ou sans maître, exclus.')
+    if(p.null_ids)alerts.push(p.name+' · '+fmt(p.null_ids)+' identifiant(s) nul(s), exclus.')
+    if(p.records+p.groups!==p.declared)alerts.push(p.name+' · Le total annoncé par HEDR diffère du nombre de groupes et d’enregistrements lus.')
+  })
+  if(data.skipped)alerts.push(fmt(data.skipped)+' lien(s) ou dossier(s) ignoré(s).')
+  $('summary').textContent=fmt(result.live)+' sur '+fmt(plugins.length)+' disponibles'+(result.blocked?' · '+number(result.blocked,'blocage'):'')
+  $('alert').hidden=!alerts.length
+  $('warning').textContent=number(alerts.length,'alerte')+' sur les fichiers'
+  $('problems').replaceChildren(...alerts.map(s=>el('li','',s)))
+}
+function equal(a,b){
+  return a.order.every((x,i)=>b.order[i]===x&&a.enabled[i]===b.enabled[i])
+}
+function recalc(){
+  result=lab.resolve(current,ref)
+  const same=equal(current,baseline)
+  updateOrder()
+  updateSave()
+  preview()
+  $('pin').disabled=$('revert').disabled=same
+  $('repair').disabled=equal(current,lab.repair(current))
+  $('dates').disabled=current.order.every((id,i)=>data.by_date[i]===id)
+  $('initial').disabled=equal(current,lab.initial())
+  tiles.forEach((node,j)=>node.querySelector('strong').textContent=fmt(result.stats[j]))
+  $('reference').replaceChildren(el('strong','',same?'Référence active':number(result.stats[3],'écart')),
+    same?' · Décochez ou déplacez un plugin.':' · '+fmt(ref.live)+' disponibles au départ.')
+  let largest=0
+  best=-1
+  for(const [id,n] of result.pairCounts){
+    if(n>largest){best=id;largest=n}
+  }
+  if(pair!==best)pair=-1
+  $('duel').hidden=best<0
+  if(best>=0){
+    const a=plugins[Math.floor(best/plugins.length)].name,b=plugins[best%plugins.length].name
+    $('duel').replaceChildren('Dernier remplacement le plus fréquent',el('span','',a),icon('arrow'),
+      el('span','',b),el('small','',number(largest,'objet')))
+  }
+  applyFilters()
+}
+function status(i,state,label,now){
+  const source=state.winners[i], flags=state.flags[i]
+  const wrap=el('span','result'+(now?' current':''))
+  wrap.dataset.label=label
+  const name=source===-2?'Indéterminé':source===-1?'Aucune version':plugins[source].name
+  wrap.append(el('span','sr',label+' · '),name)
+  const note=(flags&8)?'À examiner':(flags&2)?'Suppression':(flags&4)?'Modifié':null
+  if(note)wrap.append(el('small',flags&8?'warn':flags&2?'removed':'changed',note))
+  return wrap
+}
+function trail(i){
+  const form=forms[i],body=el('div','trail'),list=el('ol')
+  const variants=form.versions.slice().sort((a,b)=>result.pos[a.source]-result.pos[b.source])
+  let text='FormID sur disque · Les deux premiers chiffres désignent un emplacement local dans chaque plugin.'
+  if(result.winners[i]===-2){
+    const active=variants.filter(v=>result.ranks[v.source]>=0)
+    if(!active.some(v=>v.source===form.origin))text='La définition d’origine est absente. Aucune priorité fiable.'
+    else if(new Set(active.map(v=>v.source)).size<active.length)text='Le même identifiant apparaît plusieurs fois dans un plugin actif.'
+    else text='Les types des versions actives diffèrent. Aucune priorité fiable.'
+  }else if(result.winners[i]===-1)text='Aucune de ces versions n’est disponible avec la sélection actuelle.'
+  body.append(el('p','',text),list)
+  for(const v of variants){
+    const id=v.source,rank=result.ranks[id],win=result.winners[i]===id
+    const li=el('li',rank<0?'dim':win?'winner':'')
+    const where=el('span','',plugins[id].name)
+    where.append(el('small','',id===form.origin?'Définition d’origine':'Remplacement'))
+    const raw=el('code','',hex(v.slot,2)+hex(form.object)+' · '+v.kind)
+    const choice=rank<0?result.issues[id]||'Désactivé':win?'Retenue':result.winners[i]===-2?'Indéterminée':'Masquée'
+    li.append(el('span','slot',rank<0?'–':hex(rank,2)),where,raw,
+      el('span','choice',choice+(v.deleted?' · Suppression':'')))
+    list.append(li)
+  }
+  return body
+}
+function row(i){
+  const f=forms[i],flags=result.flags[i]
+  const node=el('details','chain')
+  const head=el('summary'),obj=el('span','object')
+  obj.append(el('span','type',f.versions[0].kind),el('code','',hex(f.object)),el('small','',plugins[f.origin].name))
+  const color=(flags&8)?'check':(flags&2)?'danger':(flags&1)?'multi':result.winners[i]===-1?'dim':'normal'
+  const versions=el('span','chip '+color, String(f.versions.length))
+  versions.append(el('span','sr',' versions relevées'))
+  versions.title=number(f.versions.length,'version')+' dans le relevé'
+  if(flags&1)versions.append(el('span','sr',' · Concurrence'))
+  const arrow=icon('chevron');arrow.classList.add('chevron')
+  head.append(obj,status(i,ref,'Référence',false),status(i,result,'Simulation',true),versions,arrow)
+  node.append(head)
+  node.ontoggle=()=>{if(node.open&&node.children.length===1)node.append(trail(i))}
+  return node
+}
+function renderPage(){
+  const start=page*pageSize,end=Math.min(matches.length,start+pageSize)
+  $('results').replaceChildren(...matches.slice(start,end).map(row))
+  $('blank').hidden=!!matches.length
+  $('clear').hidden=!(filter||pair!==-1||$('plugin').value||$('kind').value||$('search').value)
+  $('empty-message').textContent=!forms.length?'Aucun remplacement, retrait ou doublon lisible dans cet inventaire.':
+    filter===3&&!result.stats[3]?'Aucun écart mesurable avec la référence.':'Aucun objet ne correspond à ces filtres.'
+  $('pager').hidden=matches.length<=pageSize
+  $('prev').disabled=!page
+  $('next').disabled=end===matches.length
+  $('slice').textContent=fmt(start+1)+'–'+fmt(end)+' sur '+fmt(matches.length)
+  $('tally').textContent=number(matches.length,'objet')+' sur '+fmt(forms.length)
+}
+function applyFilters(){
+  page=0;matches=[]
+  const key=fold($('search').value.trim()), p=$('plugin').value,kind=$('kind').value
+  const sought=key.replace(/^0X/,'')
+  const mask=filter?1<<(filter-1):0
+  for(let i=0;i<forms.length;i++){
+    const f=forms[i]
+    if((mask&&!(result.flags[i]&mask))||(pair!==-1&&result.pairs[i]!==pair))continue
+    if(p!==''&&f.origin!==Number(p)&&!f.versions.some(v=>v.source===Number(p)))continue
+    if(kind&&!f.versions.some(v=>v.kind===kind))continue
+    if(key){
+      const code=hex(f.object)
+      if(!code.includes(sought)&&!names[f.origin].includes(key)&&!f.versions.some(v=>
+        names[v.source].includes(key)||v.kind.toUpperCase().includes(key)||(hex(v.slot,2)+code).includes(sought)))continue
+    }
+    matches.push(i)
+  }
+  tiles.forEach((b,j)=>b.setAttribute('aria-pressed',String(j===filter)))
+  $('duel').setAttribute('aria-pressed',String(pair!==-1))
+  renderPage()
+}
+function preview(){
+  const val=$('plugin').value
+  $('impact').hidden=val===''
+  if(val==='')return
+  const id=Number(val), p=plugins[id], on=current.enabled[id]
+  const plan=lab.predict(current,result,id)
+  $('impactTitle').textContent=p.name
+  $('parents').textContent=p.masters.length?'Dépend de '+p.masters.map(m=>plugins[m.plugin]?.name||m.name).join(', '):'Aucun maître déclaré'
+  $('tryChange').textContent=on?'Simuler le retrait':'Simuler l’activation'
+  $('projection').textContent=(on?'Sans ce plugin':'Avec ce plugin')+' · '+number(plan.changes,'écart')+
+    ' sur l’ensemble des objets suivis'+(plan.disappear?', dont '+fmt(plan.disappear)+' sans version disponible':'')+'.'
+  const lines=[]
+  if(plan.issue)lines.push('Activation bloquée · '+plan.issue)
+  if(plan.lost.length)lines.push('Autres plugins bloqués ('+fmt(plan.lost.length)+') · '+plan.lost.map(i=>plugins[i].name).join(', '))
+  if(plan.gained.length)lines.push('Autres plugins rétablis ('+fmt(plan.gained.length)+') · '+plan.gained.map(i=>plugins[i].name).join(', '))
+  if(plan.uncertain)lines.push('Résultats devenant indéterminés · '+fmt(plan.uncertain))
+  if(plan.fixed)lines.push('Résultats redevenant déterminés · '+fmt(plan.fixed))
+  $('consequences').replaceChildren(...lines.map(text=>el('li','',text)))
+}
+$('tryChange').onclick=()=>{
+  if($('plugin').value==='')return
+  const id=Number($('plugin').value)
+  current.enabled[id]=!current.enabled[id]
+  recalc()
+  notify(plugins[id].name+(current.enabled[id]?' · Activé dans la simulation.':' · Désactivé dans la simulation.'))
+}
+function resetFilters(){
+  $('search').value='';$('plugin').value='';$('kind').value=''
+  filter=0;pair=-1;$('impact').hidden=true
+}
+tiles.forEach((t,i)=>t.onclick=()=>{filter=i;pair=-1;applyFilters()})
+$('duel').onclick=()=>{
+  const pick=pair===-1
+  resetFilters();if(pick)pair=best
+  applyFilters()
+}
+$('search').oninput=applyFilters
+$('plugin').onchange=()=>{preview();applyFilters()}
+$('kind').onchange=applyFilters
+$('clear').onclick=()=>{resetFilters();applyFilters();$('search').focus()}
+for(const [id,step] of [['prev',-1],['next',1]]){
+  $(id).onclick=()=>{page+=step;renderPage();$('ledger').focus({preventScroll:true});$('ledger').scrollIntoView({block:'start'})}
+}
+$('initial').onclick=()=>{current=lab.initial();resetFilters();recalc();notify('Ordre estimé rétabli.')}
+$('dates').onclick=()=>{current.order=data.by_date.slice();recalc();notify('Tri par statut de maître puis par date.')}
+$('repair').onclick=()=>{current=lab.repair(current);recalc();notify('Maîtres disponibles activés et replacés.')}
+$('pin').onclick=()=>{
+  baseline=lab.clone(current);ref=lab.resolve(baseline)
+  if(filter===3)filter=0
+  recalc();notify('La simulation devient la nouvelle référence.')
+}
+$('revert').onclick=()=>{current=lab.clone(baseline);resetFilters();recalc();notify('Référence rétablie.')}
+function download(name,obj){
+  const url=URL.createObjectURL(new Blob([JSON.stringify(obj),'\n'],{type:'application/json'}))
+  const link=el('a')
+  link.href=url;link.download=name
+  document.body.append(link);link.click();link.remove()
+  setTimeout(()=>URL.revokeObjectURL(url),30000)
+  $('exporter').close()
+}
+$('save').onclick=()=>download('scenario-plugins.json',lab.save(baseline,current))
+$('differences').onclick=()=>{
+  const changes=[]
+  function value(i,state){
+    const p=state.winners[i]
+    return p<0?null:{plugin:plugins[p].name,deleted:Boolean(state.flags[i]&2)}
+  }
+  for(let i=0;i<forms.length;i++){
+    if(!(result.flags[i]&4))continue
+    const f=forms[i]
+    changes.push({origin:plugins[f.origin].name,object:hex(f.object),
+      before:value(i,ref),after:value(i,result)})
+  }
+  download('ecarts-plugins.json',{format:'rengine-ecarts-1',simulation:true,
+    referenceBlocked:ref.blocked,currentBlocked:result.blocked,
+    referenceAmbiguous:ref.stats[4],currentAmbiguous:result.stats[4],changes})
+}
+$('export').onclick=()=>{
+  $('differences').disabled=!result.stats[3]
+  $('exportNote').textContent=number(result.stats[3],'écart')+
+    ' par rapport à la référence, tous filtres confondus. Les cas indéterminés sont exclus.'
+  $('exporter').showModal()
+}
+function updateSave(){
+  $('fos').hidden=!fos
+  if(!fos)return
+  const profile=lab.inspectSave(fos,current,result)
+  $('fos').classList.toggle('same',profile.match)
+  $('fosState').textContent=profile.match
+    ? 'Noms et ordre identiques pour '+number(fos.length,'plugin')+'.'
+    : number(fos.length,'plugin')+' dans la sauvegarde. Des écarts subsistent.'
+  const lines=[]
+  for(const [title,items] of [
+    ['Absents ou ambigus',profile.missing],['Désactivés',profile.inactive],
+    ['Bloqués',profile.blocked],['En plus',profile.extra],['Rang relatif différent',profile.moved]
+  ]){
+    if(!items.length)continue
+    const line=el('li')
+    line.append(el('strong','',title+' ('+fmt(items.length)+')'),' · '+items.join(', '))
+    lines.push(line)
+  }
+  $('fosNotices').replaceChildren(...lines)
+  $('useFos').disabled=!profile.scenario||equal(current,profile.scenario)
+  $('useFos').title=profile.scenario?'Charger la liste de la partie sans modifier les fichiers':'Retrouvez les plugins absents pour pouvoir simuler cet ordre.'
+  $('useFos').onclick=()=>{
+    if(!profile.scenario)return
+    current=profile.scenario;resetFilters();recalc()
+    notify('Liste de la sauvegarde appliquée à la simulation.')
+  }
+}
+$('forget').onclick=()=>{
+  fos=null
+  $('fos').hidden=true
+  $('fosNotices').replaceChildren()
+  $('fosState').textContent=''
+  $('useFos').onclick=null
+  $('checkFos').focus();notify('Liste de la sauvegarde oubliée.')
+}
+function hints(){
+  $('file').accept={active:'.txt',ordered:'.txt',fos:'.fos',scenario:'.json'}[$('mode').value]
+  const isSave=$('mode').value==='fos'
+  $('apply').textContent=isSave?'Comparer les plugins':'Charger dans la simulation'
+  $('importHeading').textContent=isSave?'Vérifier une sauvegarde':'Importer une sélection'
+  $('hint').textContent={
+    active:'Un nom par ligne. La sélection remplace les cases cochées et reprend l’ordre estimé du rapport. Si des astérisques sont présents, seules les lignes marquées sont activées.',
+    ordered:'Un nom par ligne, du premier au dernier. Les fichiers absents de la liste sont désactivés. Si des astérisques sont présents, seules les lignes marquées sont activées.',
+    fos:'Choisissez une sauvegarde New Vegas sur votre appareil. Seuls des champs techniques et la liste des plugins seront lus. Le fichier reste sur cet appareil et la simulation ne change pas.',
+    scenario:'Recharge les deux ordres et sélections du scénario. Les noms de plugins doivent correspondre. Les résultats sont recalculés avec les données de ce rapport.'
+  }[$('mode').value]
+  $('error').hidden=true
+}
+$('mode').onchange=()=>{$('file').value='';hints()}
+$('checkFos').onclick=()=>openInput('fos')
+$('import').onclick=()=>openInput('active')
+function openInput(mode){
+  $('mode').value=mode
+  $('file').value='';hints();$('importer').showModal()
+}
+$('help').onclick=()=>$('guide').showModal()
+document.querySelectorAll('[data-close]').forEach(b=>b.onclick=()=>b.closest('dialog').close())
+let revision=0
+$('importer').onclose=()=>{revision++;$('file').value='';$('apply').disabled=false;$('mode').disabled=false;$('file').disabled=false}
+$('file').onchange=()=>{$('error').hidden=true}
+$('apply').onclick=async()=>{
+  const file=$('file').files[0], mode=$('mode').value
+  const ticket=++revision
+  $('apply').disabled=$('mode').disabled=$('file').disabled=true
+  try{
+    if(!file)throw Error('Sélectionnez un fichier sur cet appareil.')
+    if(mode==='fos'){
+      const list=await readSave(file)
+      if(ticket!==revision||!$('importer').open)return
+      fos=list
+      updateSave()
+      $('importer').close()
+      $('fos').scrollIntoView({block:'nearest'})
+      return
+    }
+    if(file.size>6*1024*1024)throw Error('La liste ou le scénario dépasse 6 Mio.')
+    const bytes=await file.arrayBuffer()
+    if(ticket!==revision||!$('importer').open)return
+    let text
+    try{text=new TextDecoder('utf-8',{fatal:true}).decode(bytes)}
+    catch{text=new TextDecoder('windows-1252').decode(bytes)}
+    if(mode==='scenario'){
+      let obj
+      try{obj=JSON.parse(text)}catch{throw Error('Ce fichier ne contient pas un scénario JSON lisible.')}
+      const next=lab.load(obj)
+      baseline=next.baseline;current=next.current;ref=lab.resolve(baseline)
+    }else current=lab.parseText(text,mode==='ordered')
+    resetFilters();recalc()
+    $('importer').close()
+    notify(mode==='scenario'?'Scénario restauré.':'Sélection chargée dans la simulation.')
+  }catch(e){
+    if(ticket===revision){
+      $('error').textContent=e.message||'Lecture impossible.'
+      $('error').hidden=false
+    }
+  }finally{if(ticket===revision)$('apply').disabled=$('mode').disabled=$('file').disabled=false}
+}
+recalc()
+}
+unpack().then(start).catch(error=>{
+  $('description').textContent='Ouverture impossible. '+error.message
+  document.querySelector('.workspace').hidden=true
+  for(const id of ['checkFos','import','export','help'])$(id).disabled=true
+})
+</script>
+</body></html>

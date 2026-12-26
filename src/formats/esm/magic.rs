@@ -35,6 +35,7 @@ impl EffectKind {
     pub const STIMPAK: u32 = 34;
     pub const RESTORE_LIMBS: u32 = 35;
 
+
     fn parse(body: &[u8]) -> Self {
         let Some(data) = subrecord(body, b"DATA").filter(|d| d.len() >= 72) else { return Self::default() };
         let flags = u32_at(data, 0);
@@ -89,6 +90,9 @@ pub struct Consumable {
     pub food: bool,
     /// Bit 2 : un remède, que la Médecine rend plus efficace.
     pub medicine: bool,
+    /// La capacité du manque qu'elle peut laisser (`ENIT`+8), ou 0, et la chance que ça arrive (`ENIT`+12).
+    pub withdrawal: u32,
+    pub addiction: f32,
     /// Le bruit de la prise (`ENIT`+16), ou 0.
     pub sound: u32,
     pub doses: Vec<Dose>,
@@ -232,6 +236,8 @@ impl Magic {
                 let consumable = Consumable {
                     food: flags & 2 != 0,
                     medicine: flags & 4 != 0,
+                    withdrawal: if enit.len() >= 16 { u32_at(enit, 8) } else { 0 },
+                    addiction: if enit.len() >= 16 { f32_at(enit, 12) } else { 0.0 },
                     sound: if enit.len() >= 20 { u32_at(enit, 16) } else { 0 },
                     doses: doses(body),
                 };

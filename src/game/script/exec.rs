@@ -25,6 +25,7 @@ use super::func::Func;
 use super::link::{Code, Linker, Owner, Report, Routine, Slot, Step};
 use super::parse::{self, BinOp, Event, UnaryOp, VarKind};
 
+mod addiction;
 mod arms;
 mod ask;
 mod bag;
@@ -55,6 +56,7 @@ pub use body::{ActiveEffect, Modifiers, Taken, point, xp_for};
 pub use crime::{Crime, alignment, standing_in, standing_title};
 pub use maim::Wounds;
 pub use slumber::Limp;
+pub use addiction::Addiction;
 pub use survival::{Geiger, ailment, felt};
 pub use wear::{mended, protection, vigour, worth};
 pub use wardrobe::Change;
@@ -352,6 +354,9 @@ pub struct PlayerState {
     /// Les capacités permanentes (`SPEL`) qu'un script lui a données.
     #[serde(default)]
     pub spells: Vec<u32>,
+    /// Ses dépendances, par capacité de manque (`SPEL`).
+    #[serde(default)]
+    pub addictions: std::collections::BTreeMap<u32, Addiction>,
     /// Ce qui relève ou abaisse ses caractéristiques en ce moment : la source, le numéro de la
     /// caractéristique et de combien. Recalculé avec les effets, pour le Pip-Boy.
     #[serde(skip)]
@@ -508,6 +513,7 @@ pub struct Machine {
     law: crime::Law,
     body: body::Body,
     exposure: survival::Exposure,
+    habits: addiction::Habits,
     things: things::Things,
     wardrobe: wardrobe::Wardrobe,
     image_effects: Arc<HashMap<u32, esm::image::ImageEffect>>,
@@ -674,6 +680,7 @@ impl Machine {
             law: crime::Law::new(esm),
             body: body::Body::new(esm),
             exposure: survival::Exposure::new(esm),
+            habits: addiction::Habits::new(esm),
             things: things::Things::new(&esm.stores),
             wardrobe: Default::default(),
             image_effects: esm.image_effects.clone(),

@@ -119,6 +119,10 @@ fn effect_rows(carried: &Carried) -> Vec<Row> {
             None => lines.push((source, vec![text])),
         }
     }
+    // Une dépendance que la dose du moment fait taire.
+    for (&need, _) in carried.player.addictions.iter().filter(|(_, addiction)| !addiction.craving) {
+        lines.push((need, vec![carried.contents.text("sStatsAddicted", "ACCRO").to_string()]));
+    }
     lines
         .into_iter()
         .filter_map(|(source, texts)| {

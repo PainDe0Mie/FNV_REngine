@@ -564,6 +564,24 @@ impl TextureManager {
         }
     }
 
+    /// Un fichier peut fournir plusieurs découpes ou un relief et un masque à des tailles différentes.
+    fn background_views(&self) -> impl Iterator<Item = &wgpu::TextureView> {
+        self.diffuse_views.values().chain(self.hollow_views.values()).chain(
+            [&self.normal_views, &self.mask_views, &self.cube_views, &self.glow_views]
+                .into_iter().flat_map(|table| table.values().flatten()),
+        )
+    }
+
+    /// Pour la commande `textures` seulement. Plafond du décor, nombre de sources DDS
+    /// et poids des vues de plus de 1K dans le fond, tenues comprises, hors eau et ciel séparés.
+    pub fn cache_detail(&self) -> (u32, usize, u64) {
+        let large = self.background_views().chain(self.worn.values())
+            .filter(|v| v.texture().width().max(v.texture().height()) > 1024)
+            .map(super::view_bytes)
+            .sum();
+        (self.base, self.sources.len(), large)
+    }
+
     /// Les vues changent au chargement et quand le miroir oublie une couleur,
     /// pas à chaque déplacement du joueur.
     fn background(&mut self) -> u64 {
@@ -576,12 +594,7 @@ impl TextureManager {
         {
             return bytes + fixed;
         }
-        // Un fichier peut fournir plusieurs découpes ou un relief et un masque à des tailles différentes.
-        let views = self.diffuse_views.values().chain(self.hollow_views.values()).chain(
-            [&self.normal_views, &self.mask_views, &self.cube_views, &self.glow_views]
-                .into_iter().flat_map(|table| table.values().flatten()),
-        );
-        let bytes = views.map(super::view_bytes).sum::<u64>();
+        let bytes = self.background_views().map(super::view_bytes).sum::<u64>();
         self.near.footprint = Some((self.uploaded_bytes, colors, bytes));
         bytes + fixed
     }
@@ -1104,6 +1117,26 @@ mod tests {
     fn fabric(shade: u8) -> PreparedTexture {
         let levels = vec![(2048, 2, vec![shade; 16384]), (1024, 1, vec![shade; 4096])];
         PreparedTexture::Dds(DdsImage::from_levels(crate::formats::dds::DdsFormat::Rgba8, levels, false))
+    }
+
+    #[test]
+    fn large_background_views_count_their_levels_once_and_leave_with_the_scene() {
+        let Some((gpu, mut manager, _)) = loading() else { return };
+        let (device, queue) = (&gpu.device, &gpu.queue);
+        manager.base = 1024;
+        manager.side = 2048;
+        manager.next_side = 2048;
+        let key = "tenue.dds";
+        manager.insert_whole(device, queue, key, fabric(93));
+        let total = manager.cache_bytes();
+        // Une seule source. Le décor garde 1024 × 1, la tenue garde les deux niveaux.
+        assert_eq!(manager.cache_detail(), (1024, 1, 16384 + 4096));
+        assert_eq!(manager.cache_bytes(), total);
+        manager.next_side = 1024;
+        manager.poll_near(device, queue, &mut [], [0.; 3], 0, false);
+        assert_eq!(manager.cache_detail(), (1024, 1, 0));
+        manager.clear();
+        assert_eq!(manager.cache_detail(), (1024, 0, 0));
     }
 
     #[test]

@@ -2824,6 +2824,12 @@ impl App {
                         "Cache{state} (Mio) : fond {:.1} + près {:.1} = {:.1}, cible {:.0}.",
                         mib(base), mib(near), mib(base + near), mib(target),
                     ));
+                    let (side, sources, large) = r.textures.cache_detail();
+                    self.console.print(format!(
+                        "Fond du décor, cible {side} px, {sources} sources DDS, {} intérieur(s) en mémoire.",
+                        self.scene.interiors.len(),
+                    ));
+                    self.console.print(format!("Images du fond de plus de 1K, {:.1} Mio.", mib(large)));
                 }
             }
             Cmd::Teinte(enabled) => {

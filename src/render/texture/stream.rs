@@ -763,7 +763,8 @@ mod tests {
     #[test]
     fn empty_slots_and_spare_instances_do_not_claim_the_nearest_texture() {
         use crate::render::{BlendMode, Layer, meshes};
-        let Some((device, _, manager, _)) = loading() else { return };
+        let Some((gpu, manager, _)) = loading() else { return };
+        let device = &gpu.device;
         let part = || meshes::Piece::own(device.create_buffer(&wgpu::BufferDescriptor {
             label: None, size: 4, usage: wgpu::BufferUsages::VERTEX, mapped_at_creation: false,
         }));
@@ -884,7 +885,8 @@ mod tests {
     #[test]
     fn the_budget_counts_each_view_and_only_the_levels_sent() {
         use crate::formats::dds::DdsFormat;
-        let Some((device, queue, mut manager, _)) = loading() else { return };
+        let Some((gpu, mut manager, _)) = loading() else { return };
+        let (device, queue) = (&gpu.device, &gpu.queue);
         let room = manager.room();
         manager.base = 4;
         let image = || PreparedTexture::Dds(DdsImage::from_levels(DdsFormat::Rgba8,
@@ -916,7 +918,8 @@ mod tests {
 
     #[test]
     fn the_report_counts_installed_details_and_leaves_the_order_alone() {
-        let Some((device, queue, mut manager, _)) = loading() else { return };
+        let Some((gpu, mut manager, _)) = loading() else { return };
+        let (device, queue) = (&gpu.device, &gpu.queue);
         let key = variant("pierre.dds");
         let image = PreparedTexture::Rgba8 { width: 2, height: 2, pixels: vec![255; 16] };
         manager.insert(&device, &queue, "signe.png", image);
@@ -971,19 +974,20 @@ mod tests {
         assert!(empty.compare(further).is_lt());
     }
 
-    fn loading() -> Option<(wgpu::Device, wgpu::Queue, TextureManager, SyncSender<Ready>)> {
-        let (device, queue) = test_device()?;
-        let mut manager = TextureManager::new(&device, &queue, false, 1);
+    fn loading() -> Option<(crate::render::Gpu, TextureManager, SyncSender<Ready>)> {
+        let gpu = crate::render::Gpu::take()?;
+        let mut manager = TextureManager::new(&gpu.device, &gpu.queue, false, 1);
         manager.base = 512;
         let (orders, _read) = mpsc::channel();
         let (send, ready) = mpsc::sync_channel(1);
         manager.near.link = Some(Link { orders, ready });
-        Some((device, queue, manager, send))
+        Some((gpu, manager, send))
     }
 
     #[test]
     fn a_texture_first_seen_on_the_player_returns_to_original_too() {
-        let Some((device, queue, mut manager, _send)) = loading() else { return };
+        let Some((gpu, mut manager, _send)) = loading() else { return };
+        let (device, queue) = (&gpu.device, &gpu.queue);
         let key = "arme.dds";
         manager.base = 1024;
         manager.side = 4096;
@@ -1008,7 +1012,8 @@ mod tests {
 
     #[test]
     fn a_full_mask_does_not_make_the_normal_from_the_same_path_full() {
-        let Some((device, queue, mut manager, _send)) = loading() else { return };
+        let Some((gpu, mut manager, _send)) = loading() else { return };
+        let (device, queue) = (&gpu.device, &gpu.queue);
         let levels = vec![(8, 16, vec![255; 512]), (4, 8, vec![255; 128])];
         let img = PreparedTexture::Dds(DdsImage::from_levels(crate::formats::dds::DdsFormat::Rgba8, levels, false));
         let mut wall = variant("mur.dds");
@@ -1025,7 +1030,7 @@ mod tests {
 
     #[test]
     fn a_shared_color_still_obeys_its_cutout_and_a_reduced_normal_is_read_again() {
-        let Some((_device, _queue, mut manager, _send)) = loading() else { return };
+        let Some((_gpu, mut manager, _send)) = loading() else { return };
         let mut leaf = variant("feuille.dds");
         leaf.normal = Some("n.dds".into());
         manager.sources.insert(leaf.color.clone(), Source { side: 512, held: 512, bytes: 512 * 512 });
@@ -1044,7 +1049,8 @@ mod tests {
     /// Même sans matériel pour les rayons, reproduire les vues que le rendu conserve pour eux.
     #[test]
     fn replacing_and_evicting_nearby_textures_releases_their_views() {
-        let Some((device, queue, mut manager, send)) = loading() else { return };
+        let Some((gpu, mut manager, send)) = loading() else { return };
+        let (device, queue) = (&gpu.device, &gpu.queue);
         let wall = variant("mur.dds");
         let base = manager.default_bind_group();
         manager.keep(&wall.color, base.clone());
@@ -1078,7 +1084,8 @@ mod tests {
 
     #[test]
     fn a_reloaded_pack_cannot_take_the_previous_image_with_the_same_name_and_size() {
-        let Some((device, queue, mut manager, send)) = loading() else { return };
+        let Some((gpu, mut manager, send)) = loading() else { return };
+        let (device, queue) = (&gpu.device, &gpu.queue);
         let key = variant("mur.dds");
         let old = Sharp { variant: key.clone(), side: 2048, color: manager.white.clone(), normal: None, cost: 4 };
         assert!(send.send(Ready::Install(old)).is_ok());
@@ -1101,7 +1108,8 @@ mod tests {
 
     #[test]
     fn a_worn_texture_unavailable_to_scenery_takes_its_own_space_once() {
-        let Some((device, queue, mut manager, _)) = loading() else { return };
+        let Some((gpu, mut manager, _)) = loading() else { return };
+        let (device, queue) = (&gpu.device, &gpu.queue);
         manager.memory = 256 << 20;
         manager.base = 1024;
         manager.side = 2048;
@@ -1125,7 +1133,8 @@ mod tests {
 
     #[test]
     fn a_missing_sharper_normal_does_not_duplicate_a_complete_color() {
-        let Some((device, queue, mut manager, _)) = loading() else { return };
+        let Some((gpu, mut manager, _)) = loading() else { return };
+        let (device, queue) = (&gpu.device, &gpu.queue);
         manager.base = 1024;
         manager.side = 4096;
         let key = "manteau.dds|plis_n.dds";
@@ -1143,7 +1152,8 @@ mod tests {
 
     #[test]
     fn forgetting_a_worn_texture_gives_the_memory_back_without_resetting_the_scene() {
-        let Some((device, queue, mut manager, _)) = loading() else { return };
+        let Some((gpu, mut manager, _)) = loading() else { return };
+        let (device, queue) = (&gpu.device, &gpu.queue);
         manager.base = 1024;
         manager.side = 2048;
         let key = "avant-bras.dds";
@@ -1160,7 +1170,8 @@ mod tests {
 
     #[test]
     fn two_worn_materials_share_a_color_but_respect_its_cutout() {
-        let Some((device, queue, mut manager, _)) = loading() else { return };
+        let Some((gpu, mut manager, _)) = loading() else { return };
+        let (device, queue) = (&gpu.device, &gpu.queue);
         manager.base = 1024;
         manager.side = 2048;
         let first = "tissu.dds||||100";
@@ -1183,7 +1194,8 @@ mod tests {
     #[test]
     fn returning_to_original_rebinds_a_whole_texture_already_on_screen() {
         use crate::render::{BlendMode, Layer, meshes};
-        let Some((device, queue, mut manager, _send)) = loading() else { return };
+        let Some((gpu, mut manager, _send)) = loading() else { return };
+        let (device, queue) = (&gpu.device, &gpu.queue);
         manager.base = 1024;
         manager.side = 4096;
         manager.next_side = 1024;
@@ -1203,7 +1215,8 @@ mod tests {
 
     #[test]
     fn a_stowed_weapon_with_a_whole_texture_follows_pack_replacements() {
-        let Some((device, queue, mut manager, _send)) = loading() else { return };
+        let Some((gpu, mut manager, _send)) = loading() else { return };
+        let (device, queue) = (&gpu.device, &gpu.queue);
         manager.base = 1024;
         manager.side = 2048;
         manager.next_side = 2048;
@@ -1223,7 +1236,8 @@ mod tests {
 
     #[test]
     fn returning_to_base_quality_releases_the_pending_uploads() {
-        let Some((device, queue, mut manager, send)) = loading() else { return };
+        let Some((gpu, mut manager, send)) = loading() else { return };
+        let (device, queue) = (&gpu.device, &gpu.queue);
         manager.base = 1024;
         manager.side = 2048;
         manager.next_side = 1024;
@@ -1241,7 +1255,8 @@ mod tests {
 
     #[test]
     fn an_old_size_remains_visible_but_does_not_count_as_ready() {
-        let Some((device, _queue, mut manager, _send)) = loading() else { return };
+        let Some((gpu, mut manager, _send)) = loading() else { return };
+        let device = &gpu.device;
         let key = variant("mur.dds");
         manager.near.wanted.insert(key.clone(), 1024);
         let color = manager.white.clone();
@@ -1257,7 +1272,8 @@ mod tests {
 
     #[test]
     fn only_the_latest_completion_ends_the_wait_for_a_missing_image() {
-        let Some((device, queue, mut manager, send)) = loading() else { return };
+        let Some((gpu, mut manager, send)) = loading() else { return };
+        let (device, queue) = (&gpu.device, &gpu.queue);
         let request = || Arc::new(Order { source: Weak::new(), wanted: vec![manager.request(variant("absente.dds"), 2048)] });
         let (old, current) = (request(), request());
         manager.near.order = Some(current.clone());
@@ -1273,7 +1289,8 @@ mod tests {
 
     #[test]
     fn a_worker_answers_an_empty_order_and_stops_with_its_owner() {
-        let Some((device, queue)) = test_device() else { return };
+        let Some(gpu) = crate::render::Gpu::take() else { return };
+        let (device, queue) = (&gpu.device, &gpu.queue);
         let mut loader = Loader::default();
         assert!(loader.connect(&device, &queue, true));
         let link = loader.link.take().unwrap();
@@ -1286,10 +1303,5 @@ mod tests {
         }
         drop(link.orders);
         assert_eq!(link.ready.recv_timeout(Duration::from_secs(20)).err(), Some(RecvTimeoutError::Disconnected));
-    }
-
-    fn test_device() -> Option<(wgpu::Device, wgpu::Queue)> {
-        let adapter = pollster::block_on(wgpu::Instance::default().request_adapter(&Default::default())).ok()?;
-        pollster::block_on(adapter.request_device(&Default::default())).ok()
     }
 }

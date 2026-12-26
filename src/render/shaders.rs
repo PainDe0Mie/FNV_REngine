@@ -2909,9 +2909,8 @@ mod tests {
     /// Tester le même déplacement que l'image et les ombres, sans le réécrire en Rust.
     #[test]
     fn a_gust_crosses_neighboring_rows_without_uprooting_them() {
-        let instance = wgpu::Instance::default();
-        let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else { return };
-        let Ok((device, queue)) = pollster::block_on(adapter.request_device(&Default::default())) else { return };
+        let Some(gpu) = crate::render::Gpu::take() else { return };
+        let (device, queue) = (&gpu.device, &gpu.queue);
         let progress = crate::render::offscreen::Progress::track(&device);
         let sample = r#"
             @group(0) @binding(0) var<storage, read_write> out: array<vec4<f32>, 96>;

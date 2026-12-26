@@ -202,8 +202,8 @@ fn blank(
 
 #[test]
 fn an_absent_layer_clears_the_previous_sky_and_keeps_the_lunar_calendar() {
-    let Ok(adapter) = pollster::block_on(wgpu::Instance::default().request_adapter(&Default::default())) else { return };
-    let Ok((device, queue)) = pollster::block_on(adapter.request_device(&Default::default())) else { return };
+    let Some(gpu) = crate::render::Gpu::take() else { return };
+    let (device, queue) = (&gpu.device, &gpu.queue);
     let mut textures = TextureManager::new(&device, &queue, false, 1);
     let mut sky = SkyTextures::empty(&device, &queue, &mut textures);
     let cloud = textures.blank().clone();
@@ -220,8 +220,8 @@ fn an_absent_layer_clears_the_previous_sky_and_keeps_the_lunar_calendar() {
 
 #[test]
 fn a_new_weather_keeps_the_moon_until_the_pack_changes() {
-    let Ok(adapter) = pollster::block_on(wgpu::Instance::default().request_adapter(&Default::default())) else { return };
-    let Ok((device, queue)) = pollster::block_on(adapter.request_device(&Default::default())) else { return };
+    let Some(gpu) = crate::render::Gpu::take() else { return };
+    let (device, queue) = (&gpu.device, &gpu.queue);
     let mut textures = TextureManager::new(&device, &queue, false, 1);
     let mut sky = SkyTextures::empty(&device, &queue, &mut textures);
     let vfs = std::sync::Arc::new(VirtualFileSystem::default());

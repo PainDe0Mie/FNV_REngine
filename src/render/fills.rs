@@ -79,8 +79,8 @@ mod tests {
     /// Un calcul lent n'arrête pas l'image, une attente les sert tous, même ceux qui ne donnent rien.
     #[test]
     fn a_frame_takes_what_is_ready_and_a_capture_waits_for_everything() {
-        let Ok(adapter) = pollster::block_on(wgpu::Instance::default().request_adapter(&Default::default())) else { return };
-        let Ok((device, queue)) = pollster::block_on(adapter.request_device(&Default::default())) else { return };
+        let Some(gpu) = crate::render::Gpu::take() else { return };
+        let (device, queue) = (&gpu.device, &gpu.queue);
         let blank = || {
             device.create_texture(&wgpu::TextureDescriptor {
                 label: None,

@@ -1861,6 +1861,27 @@ impl LoadingScreen {
     }
 }
 
+/// La carte graphique, le temps d'un test. Une seule à la fois : le pilote NVIDIA plantait quand
+/// plusieurs tests ouvraient et fermaient chacun la leur en parallèle. Le jeu, lui, n'en a qu'une.
+#[cfg(test)]
+pub(crate) struct Gpu {
+    pub device: wgpu::Device,
+    pub queue: wgpu::Queue,
+    _turn: std::sync::MutexGuard<'static, ()>,
+}
+
+#[cfg(test)]
+impl Gpu {
+    /// Attend son tour. `None` sans carte.
+    pub fn take() -> Option<Gpu> {
+        static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let turn = TURN.lock().unwrap_or_else(|failed| failed.into_inner());
+        let adapter = pollster::block_on(wgpu::Instance::default().request_adapter(&Default::default())).ok()?;
+        let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).ok()?;
+        Some(Gpu { device, queue, _turn: turn })
+    }
+}
+
 // Dériver les exigences du périphérique réellement utilisé. Ne pas transmettre les
 // limites ou les formats de l'adaptateur préféré à un éventuel second pilote.
 async fn open_device(adapter: &wgpu::Adapter) -> Result<(wgpu::Device, wgpu::Queue), wgpu::RequestDeviceError> {

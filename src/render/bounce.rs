@@ -919,8 +919,8 @@ mod tests {
     #[test]
     #[ignore = "nécessite un adaptateur graphique, même logiciel"]
     fn a_room_number_can_be_reused_with_different_windows() {
-        let adapter = pollster::block_on(wgpu::Instance::default().request_adapter(&Default::default())).unwrap();
-        let (device, _) = pollster::block_on(adapter.request_device(&Default::default())).unwrap();
+        let gpu = crate::render::Gpu::take().unwrap();
+        let device = &gpu.device;
         let mut light = Bounce::new(&device);
         light.glass = (1, vec![Pane {
             centre: [0.; 3],

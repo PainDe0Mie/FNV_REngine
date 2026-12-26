@@ -1239,8 +1239,8 @@ mod tests {
 
     #[test]
     fn interrupting_a_reload_still_budgets_the_whole_scene() {
-        let Ok(adapter) = pollster::block_on(wgpu::Instance::default().request_adapter(&Default::default())) else { return };
-        let Ok((device, queue)) = pollster::block_on(adapter.request_device(&Default::default())) else { return };
+        let Some(gpu) = crate::render::Gpu::take() else { return };
+        let (device, queue) = (&gpu.device, &gpu.queue);
         let mut textures = TextureManager::new(&device, &queue, false, 1);
         textures.memory = 512 << 20;
         textures.next_side = 1024;
@@ -1270,8 +1270,8 @@ mod tests {
 
     #[test]
     fn replacing_a_texture_changes_the_light_it_reflects() {
-        let Ok(adapter) = pollster::block_on(wgpu::Instance::default().request_adapter(&Default::default())) else { return };
-        let Ok((device, queue)) = pollster::block_on(adapter.request_device(&Default::default())) else { return };
+        let Some(gpu) = crate::render::Gpu::take() else { return };
+        let (device, queue) = (&gpu.device, &gpu.queue);
         let mut textures = TextureManager::new(&device, &queue, false, 1);
         let key = "mur.dds";
         let wall = |rgba: [u8; 4]| {
@@ -1311,8 +1311,8 @@ mod tests {
 
     #[test]
     fn a_late_actor_finds_the_latest_texture_without_pinning_intermediate_ones() {
-        let Ok(adapter) = pollster::block_on(wgpu::Instance::default().request_adapter(&Default::default())) else { return };
-        let Ok((device, queue)) = pollster::block_on(adapter.request_device(&Default::default())) else { return };
+        let Some(gpu) = crate::render::Gpu::take() else { return };
+        let (device, queue) = (&gpu.device, &gpu.queue);
         let mut textures = TextureManager::new(&device, &queue, false, 1);
         let key = "veste.dds";
         let cloth = |v| PreparedTexture::Dds(dds::DdsImage::from_levels(DdsFormat::Rgba8, vec![(1, 1, vec![v, 0, 0, 255])], false));
@@ -1609,8 +1609,8 @@ mod tests {
 
     #[test]
     fn the_mirror_can_drop_one_skin_without_losing_the_next() {
-        let Ok(adapter) = pollster::block_on(wgpu::Instance::default().request_adapter(&Default::default())) else { return };
-        let Ok((device, queue)) = pollster::block_on(adapter.request_device(&Default::default())) else { return };
+        let Some(gpu) = crate::render::Gpu::take() else { return };
+        let (device, queue) = (&gpu.device, &gpu.queue);
         let mut textures = TextureManager::new(&device, &queue, false, 1);
         let skin = |v| PreparedTexture::Dds(dds::DdsImage::from_levels(DdsFormat::Rgba8, vec![(1, 1, vec![v, 0, 0, 255])], false));
         let old = "visage:ff000001:peau.dds|tete_n.dds";

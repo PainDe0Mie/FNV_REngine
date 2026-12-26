@@ -355,10 +355,11 @@ jeu décide de la part du ciel couverte, et ses voiles d’altitude restent pein
 `ciel original`, tout le ciel redevient celui du jeu.
 
 **Relief des surfaces** accentue les creux à moins de 24 mètres. Le moteur déduit
-la profondeur des cartes de normales. Il reconnaît les parois, planchers, portes et
-plafonds par le chemin de leur texture. Sur ces surfaces planes, il conserve les détails
-d’éclairage sans décaler le dessin. Les routes, les rochers et le sol des grottes
-gardent leur relief. Un pack qui renomme ses textures peut changer cette sélection.
+la profondeur des cartes de normales et choisit où l’appliquer selon la matière et
+la forme de la surface. Une paroi rocheuse et une cloison peuvent donc partager la
+même texture. Sur la cloison, les détails d’éclairage restent visibles et les lignes
+restent droites. Les couches de terrain conservent leur relief. Renommer une
+texture ne change plus ce choix.
 
 En 2560 × 1440 sur une RTX 5070 Ti portable, les nuages coûtent de 0,4 à 0,6 ms par image,
 et le relief de 0,4 à 0,6 ms en regardant le sol de près.

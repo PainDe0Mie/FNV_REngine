@@ -45,9 +45,9 @@ impl Machine {
         self.wardrobe.get(&who)
     }
 
-    /// Tous ceux dont la tenue ou l'arme n'est plus celle du plugin.
+    /// Tous ceux dont la tenue, l'arme ou l'écran n'est plus celui du plugin.
     pub fn restyled(&self) -> impl Iterator<Item = u32> + '_ {
-        self.wardrobe.keys().copied()
+        self.wardrobe.keys().copied().chain(self.screened())
     }
 
     /// Ce que porte quelqu'un d'autre que le joueur.

@@ -30,6 +30,7 @@ mod ask;
 mod bag;
 mod body;
 mod combat;
+mod cries;
 mod crime;
 mod flinch;
 mod image;
@@ -51,6 +52,7 @@ pub mod wear;
 mod wreck;
 
 pub use body::{ActiveEffect, Modifiers, Taken, point, xp_for};
+pub use cries::Cry;
 pub use crime::{Crime, alignment, standing_in, standing_title};
 pub use maim::Wounds;
 pub use slumber::Limp;
@@ -154,6 +156,10 @@ pub enum Effect {
     Removed(u32),
     /// La tenue ou l'arme de quelqu'un n'est plus la même.
     Restyled(u32),
+    /// Ce qui luit sur quelqu'un change : voir [`Machine::auras_on`].
+    Glow(u32),
+    /// La manette vibre : la force de ses deux moteurs, et le temps en millisecondes.
+    Rumble { low: u16, high: u16, ms: u32 },
     /// `SwapTexture` : une chose posée change d'image. Voir [`Machine::pictures_on`].
     Repainted(u32),
     /// `ForceWeather`, `ReleaseWeatherOverride` : voir [`Machine::forced_weather`].
@@ -1687,7 +1693,7 @@ impl Machine {
             // --- Les serrures, les portes et les coffres : voir `things`. ---
             Func::AddItem | Func::RemoveItem | Func::GetItemCount | Func::RemoveAllItems | Func::Lock
             | Func::Unlock | Func::GetLocked | Func::GetLockLevel | Func::GetOpenState | Func::SetOpenState
-            | Func::SwapTexture | Func::ExitGame | Func::PlayGroup | Func::PlaySound | Func::PlaySound3D | Func::PlayMusic | Func::ShowBarterMenu | Func::ShowRecipeMenu | Func::ShowRepairMenu => {
+            | Func::SwapTexture | Func::PlayMagicShader | Func::StopMagicShader | Func::SetRumble | Func::SetSecuritronExpression | Func::ExitGame | Func::PlayGroup | Func::PlaySound | Func::PlaySound3D | Func::PlayMusic | Func::ShowBarterMenu | Func::ShowRecipeMenu | Func::ShowRepairMenu => {
                 self.call_things(func, on, values, raw)
             }
             Func::AddNote => {

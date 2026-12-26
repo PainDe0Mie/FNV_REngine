@@ -1006,6 +1006,26 @@ impl Machine {
                 false => 0.0,
             },
             46 => of(self.is_dead(who)),
+            // GetHitLocation, GetFriendHit, GetGroupMemberCount, GetGroupTargetCount : ce que crient les combattants.
+            391 => self.hit_location(who),
+            288 => of(self.hit_by_a_friend(who)),
+            416 => self.comrades(who),
+            417 => self.foes(who),
+            // IsCombatTarget, IsEssential, GetPlayerTeammateCount.
+            515 => of(self.combat_target(who) == Some(a)),
+            354 => of(self.is_essential(who)),
+            455 => self.ledger.teammates.len() as f32,
+            // GetFactionRankDifference : le grade de l'un moins celui de l'autre.
+            60 => {
+                let rank = |who| self.rank_in(who, a).map_or(-1.0, f32::from);
+                rank(who) - rank(b)
+            }
+            // GetIsAlignment : bon, neutre, mauvais, très bon, très mauvais.
+            474 => of([1, 0, -1, 2, -2].get(a as usize) == Some(&super::alignment(self.karma_of(who)))),
+            // GetOpenState : 1 ouverte, 3 fermée.
+            157 => if self.is_open(who) { 1.0 } else { 3.0 },
+            // GetPCEnemyofFaction.
+            197 => of(self.law.record.enemies.contains_key(&a)),
             // GetUnconscious, GetKnockedState.
             242 => of(self.is_unconscious(who)),
             107 => of(self.is_down(who)),

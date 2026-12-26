@@ -204,6 +204,8 @@ pub struct Magic {
     pub weapon_skills: HashMap<u32, u32>,
     /// Le genre de chaque créature (`CREA.DATA`+0) : 0 animal, 1 animal mutant, 2 insecte…
     pub creature_types: HashMap<u32, u8>,
+    /// Ce qui peut luire sur un corps (`EFSH`).
+    pub auras: HashMap<u32, super::auras::Aura>,
 }
 
 impl Magic {
@@ -211,6 +213,7 @@ impl Magic {
     pub(super) fn read(&mut self, sig: &[u8], form: u32, body: &[u8]) {
         match sig {
             b"MGEF" => _ = self.kinds.insert(form, EffectKind::parse(body)),
+            b"EFSH" => self.auras.extend(super::auras::Aura::parse(body).map(|aura| (form, aura))),
             b"SPEL" => _ = self.spells.insert(form, doses(body)),
             b"PERK" => _ = self.perks.insert(form, PerkRules::parse(body)),
             b"ALCH" => {

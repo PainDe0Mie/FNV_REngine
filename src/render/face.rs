@@ -229,6 +229,9 @@ impl SkinTints {
     }
 }
 
+/// La marque d'un écran de Securitron en colère, à la fin de la clé de son modèle.
+pub(super) const ALERT: &str = "|alert";
+
 /// Lit un modèle, qu'il soit désigné par son chemin ou par une clé de personnage.
 pub fn read_model(
     vfs: &VirtualFileSystem,
@@ -238,6 +241,13 @@ pub fn read_model(
 ) -> Result<NifModel, String> {
     if let Some(tree) = contents.trees.get(key) {
         return super::trees::read(vfs, key, tree);
+    }
+    if let Some(calm) = key.strip_suffix(ALERT) {
+        let mut model = read_model(vfs, contents, calm, tints)?;
+        for picture in model.submeshes.iter_mut().filter_map(|sub| sub.material.diffuse.as_mut()) {
+            *picture = picture.to_ascii_lowercase().replace("_neutral.dds", "_alert.dds");
+        }
+        return Ok(model);
     }
     let parse = |path: &str| {
         vfs.read_mesh(path)

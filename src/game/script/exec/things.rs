@@ -42,6 +42,12 @@ pub(super) struct Things {
     /// L'image qu'un script a posée sur chaque forme d'une chose.
     #[serde(default)]
     pictures: BTreeMap<u32, BTreeMap<String, String>>,
+    /// Le visage que les scripts ont mis à l'écran des Securitrons, et s'il est en colère.
+    #[serde(default)]
+    screens: BTreeMap<u32, (String, bool)>,
+    /// Ce qui luit sur quelqu'un : l'effet, l'heure des scripts où il a commencé, et sa durée si elle est dite.
+    #[serde(default)]
+    auras: BTreeMap<u32, Vec<(u32, f32, Option<f32>)>>,
     /// Ce que les scripts des extensions ajoutent aux listes des marchands : liste, puis niveau requis,
     /// objet et quantité.
     #[serde(default)]
@@ -375,6 +381,42 @@ impl Machine {
         pictures.into_iter().flatten().map(|(shape, picture)| (shape.clone(), picture.clone())).collect()
     }
 
+    /// Les effets qui luisent sur `form`, et depuis combien de secondes.
+    pub fn auras_on(&self, form: u32) -> Vec<(u32, f32)> {
+        let now = self.clock();
+        let worn = self.things.auras.get(&form).into_iter().flatten();
+        worn.filter(|&&(_, since, lasts)| lasts.is_none_or(|lasts| now - since < lasts)).map(|&(shader, since, _)| (shader, now - since)).collect()
+    }
+
+    /// Ceux sur qui quelque chose luit, ou a lui.
+    pub fn glowing(&self) -> Vec<u32> {
+        self.things.auras.keys().copied().collect()
+    }
+
+    /// Ceux dont un effet vient d'arriver au bout du temps que son script lui donnait.
+    pub fn dim_auras(&mut self) -> Vec<u32> {
+        let now = self.clock();
+        let mut changed = Vec::new();
+        self.things.auras.retain(|&who, worn| {
+            let before = worn.len();
+            worn.retain(|&(_, since, lasts)| lasts.is_none_or(|lasts| now - since < lasts));
+            if worn.len() != before {
+                changed.push(who);
+            }
+            !worn.is_empty()
+        });
+        changed
+    }
+
+    /// Le visage qu'un script a mis à l'écran de ce Securitron, et s'il est en colère.
+    pub fn screen_of(&self, form: u32) -> Option<(String, bool)> {
+        self.things.screens.get(&form).cloned()
+    }
+
+    pub(super) fn screened(&self) -> impl Iterator<Item = u32> {
+        self.things.screens.keys().copied()
+    }
+
     /// Les choses qui ont changé d'image.
     pub fn repainted(&self) -> Vec<u32> {
         self.things.pictures.keys().copied().collect()
@@ -418,6 +460,46 @@ impl Machine {
                 if form != 0 && !picture.is_empty() {
                     self.things.pictures.entry(form).or_default().insert(shape, picture);
                     self.effects.push(Effect::Repainted(form));
+                }
+            }
+            // `SetRumble 1 1 0.1` : la force de chaque moteur de la manette, puis la durée.
+            Func::SetRumble => {
+                let [low, high] = [num(0), num(1)].map(|force| (force.clamp(0.0, 1.0) * f32::from(u16::MAX)) as u16);
+                self.effects.push(Effect::Rumble { low, high, ms: (num(2).clamp(0.0, 10.0) * 1000.0) as u32 });
+            }
+            // `rSelf.pms NightkinCloakFXShader 1` : l'effet, et sa durée quand elle est dite.
+            Func::PlayMagicShader | Func::StopMagicShader if on != 0 && form(0) != 0 => {
+                let (shader, now) = (form(0), self.clock());
+                let lasts = values.get(1).map(|v| v.number()).filter(|&lasts| lasts > 0.0);
+                let play = func == Func::PlayMagicShader;
+                let worn = self.things.auras.entry(on).or_default();
+                // Les hologrammes relancent le leur à chaque image : il ne recommence pas pour autant.
+                if play && lasts.is_none() && worn.iter().any(|&(other, _, lasts)| other == shader && lasts.is_none()) {
+                    return Value::ZERO;
+                }
+                let before = worn.len();
+                worn.retain(|&(other, ..)| other != shader);
+                let changed = play || worn.len() != before;
+                if play {
+                    worn.push((shader, now, lasts));
+                }
+                if worn.is_empty() {
+                    self.things.auras.remove(&on);
+                }
+                if changed {
+                    self.effects.push(Effect::Glow(on));
+                }
+            }
+            // `SetSecuritronExpression QSAveriseSEC Infantry Alert`.
+            Func::SetSecuritronExpression => {
+                let word = |i: usize| match raw.get(i) {
+                    Some(Code::Word(w) | Code::Text(w)) => w.to_ascii_lowercase(),
+                    _ => String::new(),
+                };
+                let (who, face) = (form(0), word(1));
+                if who != 0 && !face.is_empty() {
+                    self.things.screens.insert(who, (face, word(2) == "alert"));
+                    self.effects.push(Effect::Restyled(who));
                 }
             }
             Func::ExitGame => self.effects.push(Effect::Over),
@@ -516,6 +598,39 @@ mod tests {
         assert_eq!(m.lock_of(1), Some(Lock { level: 50, key: 9 }), "elle reprend son niveau et sa clé");
         m.call_things(Func::Lock, 5, &[Value::Number(255.0)], &[]);
         assert!(m.lock_of(5).unwrap().needs_key());
+    }
+
+    /// « Victor » nomme aussi quelqu'un : ici, c'est un visage.
+    #[test]
+    fn a_securitron_changes_its_screen() {
+        let mut esm = EsmContents::default();
+        esm.forms_by_name.extend([("messenger".into(), 0x50), ("victor".into(), 0x60)]);
+        let mut m = Machine::load(&esm);
+        m.run_line(&esm, "SetSecExp messenger Victor Neutral").unwrap();
+        assert_eq!(m.screen_of(0x50), Some(("victor".into(), false)));
+        assert_eq!(m.drain_effects(), [Effect::Restyled(0x50)]);
+        m.run_line(&esm, "SetSecuritronExpression messenger Infantry Alert").unwrap();
+        assert_eq!(m.screen_of(0x50), Some(("infantry".into(), true)));
+        assert_eq!(m.restyled().collect::<Vec<_>>(), [0x50]);
+    }
+
+    #[test]
+    fn a_glow_lasts_what_its_script_says() {
+        let mut esm = EsmContents::default();
+        esm.forms_by_name.extend([("guest".into(), 0x50), ("holo".into(), 0x70), ("spark".into(), 0x71)]);
+        let mut m = Machine::load(&esm);
+        let say = |m: &mut Machine, line: &str| m.run_line(&esm, line).unwrap();
+        say(&mut m, "guest.pms holo");
+        say(&mut m, "guest.pms holo");
+        assert_eq!(m.drain_effects(), [Effect::Glow(0x50)], "relancé, il ne recommence pas");
+        say(&mut m, "guest.PlayMagicShaderVisuals spark 1");
+        let on = |m: &Machine| m.auras_on(0x50).iter().map(|a| a.0).collect::<Vec<_>>();
+        assert_eq!(on(&m), [0x70, 0x71]);
+        m.tick(crate::game::script::Frame { delta: 2.0, ..Default::default() });
+        assert_eq!((on(&m), m.dim_auras()), (vec![0x70], vec![0x50]));
+        assert!(m.dim_auras().is_empty());
+        say(&mut m, "guest.sms holo");
+        assert!(on(&m).is_empty() && m.glowing().is_empty());
     }
 
     #[test]

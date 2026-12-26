@@ -12,6 +12,26 @@ use std::collections::HashSet;
 
 use super::*;
 use crate::render::bust;
+use crate::render::face::ALERT;
+
+/// Ce qui entoure le nom d'un visage dans le modèle de son écran : `nvsecuritronyesmanscreen01.nif`.
+const SCREEN: [&str; 2] = ["nvsecuritron", "screen01.nif"];
+
+/// Le visage que montre ce modèle, si c'est l'écran d'un Securitron : sa place dans le chemin.
+fn screen_face(model: &str) -> Option<std::ops::Range<usize>> {
+    let model = model.to_ascii_lowercase();
+    let end = model.rfind(SCREEN[1])?;
+    let start = model[..end].rfind(SCREEN[0])? + SCREEN[0].len();
+    (start < end).then_some(start..end)
+}
+
+/// Le même écran, avec un autre visage et une autre humeur. Le jeu n'a de modèle que pour le visage
+/// calme ; l'autre n'est qu'une image, et sa clé le dit.
+fn screen_model(model: &str, face: &str, alert: bool) -> String {
+    let Some(at) = screen_face(model) else { return model.to_string() };
+    let mood = if alert { ALERT } else { "" };
+    format!("{}{}{}{mood}", &model[..at.start], face.to_ascii_lowercase(), SCREEN[1])
+}
 
 impl Cast {
     /// Habille `reference` de `worn`, et dit s'il est d'ici.
@@ -26,7 +46,9 @@ impl Cast {
         let Some(person) = self.resident(reference) else { return false };
         let who = &self.crowd.people()[person];
         let (before, base) = (who.body, contents.bases.get(&reference).copied().unwrap_or(0));
-        let Some(actor) = contents.resolved_actor(base).filter(|a| contents.races.contains_key(&a.race)) else { return true };
+        // Une créature ne change que d'écran : elle reprend le sien quand la partie chargée ne l'a pas changé.
+        let screened = self.wardrobe[before].iter().any(|model| screen_face(model).is_some());
+        let Some(actor) = contents.resolved_actor(base).filter(|a| screened || contents.races.contains_key(&a.race)) else { return true };
         let mut on_head = HashSet::new();
         let dressed = dress_in(contents, &actor, base, worn, &mut on_head);
         if self.wardrobe[before] == dressed.models {
@@ -37,6 +59,31 @@ impl Cast {
             None => self.sew(renderer, vfs, contents, Some(before), dressed.models, &on_head),
         };
         let complexion = face::complexion(vfs, contents, face::face_owner(&actor, base));
+        self.crowd.dress(person, body, complexion);
+        self.dirty = true;
+        true
+    }
+
+    /// Change le visage qu'un Securitron porte à l'écran, et dit s'il est d'ici. Une créature qui n'a pas
+    /// d'écran reste telle quelle.
+    pub fn show_screen(
+        &mut self, renderer: &mut Renderer, vfs: &VirtualFileSystem, contents: &esm::EsmContents, reference: u32, face: &str, alert: bool,
+    ) -> bool {
+        let Some(person) = self.resident(reference) else { return false };
+        let who = &self.crowd.people()[person];
+        let (before, complexion) = (who.body, who.complexion);
+        let mut models = self.wardrobe[before].clone();
+        let Some(screen) = models.iter_mut().find(|model| screen_face(model).is_some()) else { return true };
+        let Some(rank) = self.rigs.rank_of(screen) else { return true };
+        *screen = screen_model(screen, face, alert);
+        self.rigs.of_model.insert(screen.clone(), Some(rank));
+        if self.wardrobe[before] == models {
+            return true;
+        }
+        let body = match self.wardrobe.iter().position(|known| *known == models) {
+            Some(known) => known,
+            None => self.sew(renderer, vfs, contents, Some(before), models, &HashSet::new()),
+        };
         self.crowd.dress(person, body, complexion);
         self.dirty = true;
         true
@@ -141,5 +188,22 @@ impl Cast {
             });
         }
         mine
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_screen_changes_face_and_mood() {
+        let police = r"Creatures\NVSecuritron\NVSecuritronPoliceScreen01.NIF";
+        let yes_man = screen_model(police, "YesMan", false);
+        assert_eq!(yes_man, r"Creatures\NVSecuritron\NVSecuritronyesmanscreen01.nif");
+        let angry = screen_model(&yes_man, "Infantry", true);
+        assert_eq!(angry, format!(r"Creatures\NVSecuritron\NVSecuritroninfantryscreen01.nif{ALERT}"));
+        assert_eq!(screen_model(&angry, "Infantry", false), r"Creatures\NVSecuritron\NVSecuritroninfantryscreen01.nif");
+        assert_eq!(screen_face(r"Creatures\NVSecuritron\NVSecuritron.nif"), None);
+        assert_eq!(screen_face(r"Creatures\Gecko\Gecko.nif"), None);
     }
 }

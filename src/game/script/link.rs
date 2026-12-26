@@ -286,7 +286,16 @@ impl<'a> Linker<'a> {
     ) -> Code {
         // Les arguments se lisent toujours comme des arguments, quel que soit le contexte de
         // l'appel qui les porte.
-        let args: Vec<Code> = args.iter().map(|a| self.code(a, scope, Position::Argument)).collect();
+        // Les visages d'un Securitron sont des mots, dont deux nomment aussi quelqu'un : Victor et M. House.
+        let faces = matches!(self.vocabulary.look_up(name), Some((Func::SetSecuritronExpression, _)));
+        let args: Vec<Code> = args
+            .iter()
+            .enumerate()
+            .map(|(i, a)| match a {
+                parse::Expr::Name { target: None, name, .. } if faces && i > 0 => Code::Word(name.clone()),
+                _ => self.code(a, scope, Position::Argument),
+            })
+            .collect();
 
         if let Some(target) = target {
             let owner = self.owner(target, scope);

@@ -85,6 +85,7 @@ mod loading;
 mod locks;
 mod magazines;
 mod mirror;
+mod barks;
 mod passing;
 mod tactics;
 mod third_person;
@@ -1734,6 +1735,7 @@ struct App {
     routine_turn: usize,
     /// Qui a déjà lancé un mot au joueur, et quand.
     passing: passing::Passing,
+    barks: barks::Barks,
     /// Ceux qui se parlent entre eux : voir `chatter`.
     chatter: chatter::Chatter,
     /// Ce que la musique et l'interface font entendre : voir `score`.
@@ -1832,6 +1834,7 @@ impl App {
             routine_wait: 0.0,
             routine_turn: 0,
             passing: Default::default(),
+            barks: Default::default(),
             chatter: Default::default(),
             cues: Default::default(),
             commutes: Default::default(),
@@ -3582,6 +3585,24 @@ impl App {
         for who in self.restyled.iter().copied().collect::<Vec<_>>() {
             self.restyle(who, Some(place));
         }
+        for who in self.scene.machine.glowing() {
+            self.glow(who, Some(place));
+        }
+    }
+
+    /// Montre ce qui luit sur `who`, dans ce lieu ou partout où il est.
+    fn glow(&mut self, who: u32, place: Option<u32>) {
+        let (Some(renderer), Some(vfs)) = (self.renderer.as_mut(), self.vfs.as_ref()) else { return };
+        let (contents, auras) = (self.scene.contents.clone(), self.scene.machine.auras_on(who));
+        let places = match place {
+            Some(place) => vec![place],
+            None => std::iter::once(0).chain(self.scene.interiors.keys().copied()).collect(),
+        };
+        for place in places {
+            if let Some(cast) = self.scene.cast_of(place) {
+                cast.set_auras(renderer, vfs, &contents, who, &auras);
+            }
+        }
     }
 
     /// Montre `who` dans sa tenue du moment, dans ce lieu ou partout où il est.
@@ -3594,8 +3615,12 @@ impl App {
             None => std::iter::once(0).chain(self.scene.interiors.keys().copied()).collect(),
         };
         for place in places {
+            let screen = self.scene.machine.screen_of(who);
             if let Some(cast) = self.scene.cast_of(place) {
-                cast.redress(renderer, vfs, &contents, who, &worn);
+                match &screen {
+                    Some((face, alert)) => cast.show_screen(renderer, vfs, &contents, who, face, *alert),
+                    None => cast.redress(renderer, vfs, &contents, who, &worn),
+                };
             }
         }
     }
@@ -3854,6 +3879,10 @@ impl App {
                 game::script::Effect::Over => self.over = true,
                 game::script::Effect::Weather => self.settle_weather(),
                 game::script::Effect::Save => self.auto_save(),
+                game::script::Effect::Glow(who) => self.glow(who, None),
+                game::script::Effect::Rumble { low, high, ms } => {
+                    self.pad.pulse(self.menu.options.controls.current.pad.rumble, low, high, ms);
+                }
                 game::script::Effect::Restyled(who) => {
                     self.restyled.insert(who);
                     self.restyle(who, None);
@@ -4600,6 +4629,10 @@ impl App {
             self.tick_commuters(dt);
             self.tick_company(dt);
             self.tick_passing(dt);
+            self.tick_barks(dt);
+            for who in self.scene.machine.dim_auras() {
+                self.glow(who, None);
+            }
             self.tick_chatter(dt);
             self.tick_announcements();
         }

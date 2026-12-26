@@ -88,7 +88,7 @@ pub(super) struct Record {
     owners: HashMap<u32, u32>,
     /// Les factions ennemies du joueur, et le jour où elles oublient. `None` : un script l'a
     /// décidé, et lui seul reviendra dessus.
-    enemies: HashMap<u32, Option<f32>>,
+    pub(super) enemies: HashMap<u32, Option<f32>>,
     /// Ceux qui en veulent au joueur, et le jour où ils oublient.
     grudges: HashMap<u32, f32>,
     /// Ceux qui réclament leur bien.
@@ -102,7 +102,7 @@ pub(super) struct Law {
     factions: HashMap<u32, Faction>,
     reputations: HashMap<u32, Reputation>,
     /// Les sujets de dialogue d'un témoin, par nom d'éditeur.
-    topics: HashMap<&'static str, u32>,
+    pub(super) topics: HashMap<&'static str, u32>,
     pub(super) record: Record,
     /// Ceux qui voyaient le joueur au dernier relevé : ce que lit `GetDetected`.
     watchers: HashSet<u32>,
@@ -115,7 +115,8 @@ impl Law {
         Self {
             factions: esm.factions.clone(),
             reputations: esm.reputations.clone(),
-            topics: ["Steal", "StealNoCrime", "Assault", "AssaultNoCrime", "Murder", "MurderNoCrime", "Flee"]
+            topics: ["Steal", "StealNoCrime", "Assault", "AssaultNoCrime", "Murder", "MurderNoCrime", "Flee",
+                "Attack", "Hit", "Death", "DeathResponse", "NormalToCombat", "CombatToNormal"]
                 .into_iter()
                 .filter_map(topic)
                 .collect(),
@@ -440,7 +441,7 @@ impl Machine {
     }
 
     /// `actor` tient à `victim` : c'est elle, un ami ou un allié, quelqu'un de sa faction.
-    fn cares_for(&self, actor: u32, victim: u32) -> bool {
+    pub(super) fn cares_for(&self, actor: u32, victim: u32) -> bool {
         self.bond(actor, victim) != NEUTRAL
     }
 
@@ -1146,7 +1147,7 @@ mod tests {
             let (title, text) = standing_title(&esm, titles);
             assert!(!title.is_empty() && !text.is_empty());
         }
-        assert_eq!(m.law.topics.len(), 7);
+        assert_eq!(m.law.topics.len(), 13);
         // Le début du jeu fait entrer Trudy en scène ; elle naît désactivée.
         m.objects.get_mut(&trudy).expect("Trudy est posée").enabled = true;
         // Un bien de Trudy, volé sous ses yeux.

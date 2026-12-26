@@ -912,8 +912,8 @@ impl App {
             self.audio.stop_voice(id);
         }
         if let Cue::Play(Some(clip)) = cue {
-            let aside = self.dialogue.as_ref().and_then(|d| d.aside()).and_then(|(speaker, _)| self.position_of(speaker));
-            self.voice = match aside {
+            let from = self.dialogue.as_ref().and_then(|d| d.from_afar()).and_then(|speaker| self.position_of(speaker));
+            self.voice = match from {
                 Some([x, y, z]) => self.audio.play_voice_at(clip, [x, y, z + HEAD]),
                 None => self.audio.play_clip(clip, crate::audio::mixer::Bus::Speech),
             };

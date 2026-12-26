@@ -62,6 +62,11 @@ pub(super) struct Combat {
     ambush_text: [String; 2],
     /// Les membres touchés depuis la dernière image : qui, et `GetHitLocation`.
     pub(super) struck: Vec<(u32, u8)>,
+    /// Ce qui a fait crier quelqu'un depuis la dernière image : voir `cries`.
+    pub(super) cries: Vec<super::cries::Cry>,
+    /// Qui a porté à chacun le dernier coup, et sur quel membre.
+    pub(super) hurt_by: HashMap<u32, u32>,
+    pub(super) touched: HashMap<u32, u8>,
 }
 
 /// Combien de temps après une attaque furtive sa victime n'est plus surprise.
@@ -93,6 +98,9 @@ impl Combat {
                 esm.text("sSuccessfulSneakAttackEnd", "X : dégâts !").to_string(),
             ],
             struck: Vec::new(),
+            cries: Vec::new(),
+            hurt_by: HashMap::new(),
+            touched: HashMap::new(),
         }
     }
 }
@@ -341,6 +349,7 @@ impl Machine {
         if hp <= 0. {
             return 0.;
         }
+        self.combat.hurt_by.insert(target, attacker);
         if attacker == self.player_form {
             *self.combat.dealt.entry(target).or_default() += damage.min(hp);
             if self.is_innocent(target) && !self.is_teammate(target) {
@@ -355,6 +364,7 @@ impl Machine {
             self.dispatch_deaths();
         } else {
             self.combat.health.insert(target, hp - damage);
+            self.cry_out(target, "Hit", attacker);
             self.combat_log(format!(
                 "{target:08X} perd {damage} PV, reste {} PV.",
                 hp - damage
@@ -397,6 +407,7 @@ impl Machine {
             None => {}
         }
         self.combat_log(format!("{actor:08X} attaque {target:08X}."));
+        self.cry_out(actor, "NormalToCombat", target);
         self.budget = self.budget.max(1);
         self.fire_matching(actor, Event::OnStartCombat, target, target);
     }
@@ -407,6 +418,9 @@ impl Machine {
             return;
         }
         self.combat_log(format!("{actor:08X} cesse le combat."));
+        if self.can_act(actor) {
+            self.cry_out(actor, "CombatToNormal", self.player_form);
+        }
         self.budget = self.budget.max(1);
         self.fire_matching(actor, Event::OnCombatEnd, 0, 0);
     }
@@ -448,6 +462,8 @@ impl Machine {
         }
         self.combat.health.insert(target, 0.);
         self.count_death(target, killer);
+        self.cry_out(target, "Death", killer);
+        self.mourn(target, killer);
         // Un mort ne se bat plus ; ceux qui le visaient s'en rendront compte à leur tour.
         self.combat.fighting.remove(&target);
         self.combat.deaths.push_back((target, killer, murder));

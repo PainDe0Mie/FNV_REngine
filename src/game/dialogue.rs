@@ -145,6 +145,8 @@ pub struct Dialogue {
     pub current: Option<Conversation>,
     /// `current` est un aparté entre deux habitants.
     aside: Option<Aside>,
+    /// `current` est un cri de combat : tout le reste passe avant.
+    shouting: bool,
     /// Ce que le son doit faire à la prochaine image.
     pub cue: Option<Cue>,
 }
@@ -201,13 +203,14 @@ impl Dialogue {
             pending: VecDeque::new(),
             current: None,
             aside: None,
+            shouting: false,
             cue: None,
         }
     }
 
     pub(crate) fn snapshot(&self) -> Option<DialogueSave> {
-        // Deux passants qui causent ne reprennent pas leur phrase au chargement.
-        let current = self.current.as_ref().filter(|_| self.aside.is_none());
+        // Deux passants qui causent ne reprennent pas leur phrase au chargement, ni qui se bat son cri.
+        let current = self.current.as_ref().filter(|_| self.aside.is_none() && !self.shouting);
         if current.is_none() && self.pending.is_empty() && self.known.is_empty() {
             return None;
         }
@@ -329,6 +332,13 @@ impl Dialogue {
         self.aside.as_ref().and(self.current.as_ref()).map(|c| (c.speaker, c.target))
     }
 
+    /// Celui dont la voix vient de l'endroit où il est : ni une conversation avec le joueur, ni une réplique
+    /// de quête, qu'il doit entendre où qu'il soit.
+    pub fn from_afar(&self) -> Option<u32> {
+        let current = self.current.as_ref()?;
+        (self.aside.is_some() || self.shouting).then_some(current.speaker)
+    }
+
     /// `AddTopic` : un sujet que le joueur pourra désormais aborder.
     pub fn learn(&mut self, topic: u32) {
         self.known.insert(topic);
@@ -336,7 +346,7 @@ impl Dialogue {
 
     /// Coupe court à l'aparté, au milieu d'un mot s'il le faut.
     pub fn break_off(&mut self, machine: &mut Machine) {
-        if self.aside.is_some() {
+        if self.aside.is_some() || self.shouting {
             self.end(machine);
         }
     }
@@ -405,7 +415,7 @@ impl Dialogue {
             return false;
         }
         let topic = if topic != 0 { topic } else { self.greeting };
-        self.aside = None;
+        (self.aside, self.shouting) = (None, false);
         self.current = Some(Conversation {
             speaker,
             target,
@@ -629,6 +639,36 @@ impl Dialogue {
         false
     }
 
+    /// Un cri de combat. Rend `false` si quelqu'un parle déjà ou si `speaker` n'a rien à crier. Un aparté
+    /// s'interrompt pour lui, et un `last` mot coupe le cri d'un autre.
+    #[allow(clippy::too_many_arguments)]
+    pub fn shout(
+        &mut self, speaker: u32, topic: u32, target: u32, last: bool, contents: &EsmContents, machine: &mut Machine, vfs: &VirtualFileSystem,
+    ) -> bool {
+        let yields = self.aside.is_some() || self.shouting && last;
+        if self.current.is_some() && !yields || !self.pending.is_empty() {
+            return false;
+        }
+        let Some(id) = self.pick(topic, speaker, target, contents, machine) else { return false };
+        self.break_off(machine);
+        self.current = Some(Conversation {
+            speaker,
+            target,
+            name: speaker_name(machine, speaker),
+            menu: false,
+            line: None,
+            choices: Vec::new(),
+            selected: 0,
+            imposed: false,
+        });
+        self.shouting = true;
+        if self.begin(id, contents, machine, vfs) {
+            return true;
+        }
+        self.end(machine);
+        false
+    }
+
     /// Commence la réplique du sujet, et dit s'il y en avait une.
     fn start(&mut self, topic: u32, contents: &EsmContents, machine: &mut Machine, vfs: &VirtualFileSystem) -> bool {
         let Some((speaker, target)) = self.current.as_ref().map(|c| (c.speaker, c.target)) else { return false };
@@ -642,6 +682,7 @@ impl Dialogue {
         // Un « Salut. » lancé en passant n'est pas une conversation : `GetTalkedToPC` reste faux, et
         // la première vraie rencontre garde ses présentations.
         let passing = self.aside.is_some()
+            || self.shouting
             || self.hello != 0 && contents.infos.get(&id).is_some_and(|info| info.topic == self.hello);
         machine.mark_said(id, if passing { 0 } else { speaker });
         machine.set_talking(speaker);
@@ -703,6 +744,9 @@ impl Dialogue {
             }
         }
 
+        if self.shouting {
+            return self.end(machine);
+        }
         // Presque tous les `HELLO` portent la marque d'adieu, même ceux qui nomment leur réponse : elle
         // ne vaut que pour le menu du joueur.
         if self.aside.is_some() {
@@ -786,6 +830,7 @@ impl Dialogue {
     fn end(&mut self, machine: &mut Machine) {
         self.current = None;
         self.aside = None;
+        self.shouting = false;
         self.cue = Some(Cue::Silence);
         machine.set_talking(0);
     }
@@ -968,6 +1013,30 @@ mod tests {
         assert!(!dialogue.hail(player, player, &esm, &mut machine, &vfs));
     }
 
+    #[test]
+    fn a_shout_yields_to_quests_and_to_the_dying() {
+        let (esm, mut machine, mut dialogue) = neighbours();
+        let vfs = VirtualFileSystem::default();
+        let shout = |d: &mut Dialogue, m: &mut Machine, who, last| d.shout(who, 2, 41, last, &esm, m, &vfs);
+        // Un aparté se tait devant un cri, et la réponse qu'il appelle n'ouvre aucun menu.
+        assert!(dialogue.chat(40, 41, &esm, &mut machine, &vfs));
+        assert!(shout(&mut dialogue, &mut machine, 40, false));
+        assert_eq!((dialogue.aside(), dialogue.from_afar()), (None, Some(40)));
+        assert!(!machine.player().talked.contains(&40), "un cri n'est pas une rencontre");
+        // Un seul crie à la fois, sauf celui qui meurt.
+        assert!(!shout(&mut dialogue, &mut machine, 42, false));
+        assert!(shout(&mut dialogue, &mut machine, 42, true));
+        assert_eq!(dialogue.from_afar(), Some(42));
+        dialogue.update(60.0, &esm, &mut machine, &vfs);
+        assert!(dialogue.current.is_none(), "le cri fini, plus personne ne parle");
+        // Une réplique de quête le coupe, et ne se laisse pas couper.
+        assert!(shout(&mut dialogue, &mut machine, 40, false));
+        dialogue.say(43, 3, machine.player_form());
+        dialogue.update(0.01, &esm, &mut machine, &vfs);
+        assert_eq!((dialogue.current.as_ref().map(|c| c.speaker), dialogue.from_afar()), (Some(43), None));
+        assert!(!shout(&mut dialogue, &mut machine, 40, true));
+    }
+
     /// Deux voisins (40 et 41) et de quoi se dire : un salut qui appelle une réponse, un salut réservé
     /// au joueur, et un autre qu'on ne dit qu'une fois.
     fn neighbours() -> (EsmContents, Machine, Dialogue) {
@@ -1063,6 +1132,37 @@ mod tests {
             assert_eq!(dialogue.current.as_ref().map(|c| c.speaker), Some(40));
             dialogue.skip(&esm, &mut machine, &vfs);
             assert_eq!((dialogue.menu_open(), dialogue.current.is_some()), (answers, answers), "{target}");
+        }
+    }
+
+    /// Les gens du jeu ont tous de quoi crier en se battant : on prend chaque habitant placé, une voix de
+    /// chaque sorte, et l'on compte ceux qui restent muets.
+    #[test]
+    #[ignore = "nécessite les données Steam de Fallout New Vegas"]
+    fn installed_fighters_have_something_to_shout() {
+        let data = crate::vfs::installed_data();
+        let contents = crate::formats::esm::load(&data.join("FalloutNV.esm")).unwrap();
+        let mut machine = Machine::load(&contents);
+        let dialogue = Dialogue::new(&contents);
+        let mut voices: HashMap<u32, u32> = HashMap::new();
+        let mut placed: Vec<(u32, u32)> = contents.bases.iter().map(|(&form, &base)| (form, base)).collect();
+        placed.sort_unstable();
+        for (form, base) in placed {
+            if let Some(actor) = contents.actors.get(&base).filter(|a| a.voice != 0 && contents.races.contains_key(&a.race)) {
+                voices.entry(actor.voice).or_insert(form);
+            }
+        }
+        let player = machine.player_form();
+        for topic in ["Attack", "Hit", "Death", "DeathResponse", "NormalToCombat", "CombatToNormal"] {
+            let id = machine.cry_topic(topic);
+            assert_ne!(id, 0, "{topic}");
+            let mute: Vec<String> = voices
+                .iter()
+                .filter(|&(_, &who)| dialogue.pick(id, who, player, &contents, &mut machine).is_none())
+                .map(|(voice, who)| format!("{voice:X}/{who:X}"))
+                .collect();
+            println!("[Cris] {topic} : {} voix sur {} muettes : {}", mute.len(), voices.len(), mute.join(" "));
+            assert!(mute.len() * 2 < voices.len(), "{topic}");
         }
     }
 

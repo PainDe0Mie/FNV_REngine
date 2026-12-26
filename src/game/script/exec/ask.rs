@@ -300,8 +300,9 @@ impl Machine {
                 true => self.detects(form(0), on),
                 false => self.detects(on, form(0)),
             }),
-            Func::SetRestrained => {
-                let held = num(0) != 0.0;
+            // `SetActorsAI 0` le laisse où il est, sans plus rien décider : c'est le retenir.
+            Func::SetRestrained | Func::SetActorsAI => {
+                let held = (num(0) != 0.0) != (func == Func::SetActorsAI);
                 if on != 0 && on != self.player_form && mark(&mut self.ledger.restrained, held) {
                     if held {
                         self.stop_combat(on);

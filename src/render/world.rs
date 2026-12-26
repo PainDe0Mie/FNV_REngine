@@ -30,6 +30,8 @@ pub(crate) use acting::Idler;
 mod guests;
 #[path = "restyle.rs"]
 mod restyle;
+#[path = "auras.rs"]
+mod auras;
 #[path = "arsenal.rs"]
 pub(super) mod arsenal;
 #[path = "corpse.rs"]
@@ -1089,6 +1091,9 @@ pub struct Cast {
     /// qui est le seul moyen de ne pas payer sur le fil du rendu les trente mille sommets d'une
     /// douzaine d'habitants. Ils gardent leur capacité d'une image à l'autre.
     skinned: Vec<Vec<ModelVertex>>,
+    /// Ce qui luit sur chaque habitant, et l'emplacement de chaque voile : qui, et lequel des siens.
+    auras: HashMap<usize, Vec<auras::Veil>>,
+    veiled: Vec<Option<(usize, usize)>>,
     /// Sphère englobante monde de chaque habitant en scène, par rang.
     spheres: Vec<([f32; 3], f32)>,
     /// Position de la tête dans le monde, relevée sur la pose déjà calculée.
@@ -1597,6 +1602,7 @@ impl Cast {
                 }
             }
         }
+        self.age_auras(dt);
         if self.crowd.restage(eye) || std::mem::take(&mut self.dirty) {
             self.recast(renderer, eye);
         }
@@ -1618,11 +1624,12 @@ impl Cast {
         let stage: Vec<usize> = self.crowd.on_stage().to_vec();
         // Un mort endormi garde la peau de l'image d'avant : ni déformation, ni téléversement.
         let still: Vec<bool> = stage.iter().map(|&person| self.morgue.is_still(person)).collect();
-        let Cast { parts, rigs, filled, skinned, faces, .. } = self;
+        let Cast { parts, rigs, filled, skinned, faces, auras, veiled, .. } = self;
         skinned
             .par_iter_mut()
             .zip(filled.par_iter())
-            .for_each_init(Vec::new, |scratch, (out, filled)| {
+            .zip(veiled.par_iter())
+            .for_each_init(Vec::new, |scratch, ((out, filled), veiled)| {
                 let Some((rank, part)) = *filled else { return };
                 if still[rank] {
                     return;
@@ -1630,6 +1637,9 @@ impl Cast {
                 let source = &parts[part];
                 let rest = faces.positions(rank, part, &source.positions, scratch);
                 skin_at(source, rest, &rigs.list[source.rig], &poses[rank], out);
+                if let Some(veil) = veiled.and_then(|(person, which)| auras.get(&person)?.get(which)) {
+                    veil.drape(out);
+                }
             });
 
         // Le téléversement, lui, reste en série : il passe par la file du GPU. La matrice suit les
@@ -2006,6 +2016,7 @@ impl Cast {
                 self.spheres[rank],
             );
         }
+        let slot = self.drape(renderer, slot);
         for empty in slot..self.filled.len() {
             renderer.fill_cast_slot(self.slot_base + empty, None);
         }
@@ -2189,6 +2200,8 @@ impl Cast {
             filled: vec![None; slots],
             hidden: Vec::new(),
             skinned: vec![Vec::new(); slots],
+            auras: HashMap::new(),
+            veiled: vec![None; slots],
             spheres: Vec::new(),
             heads: Vec::new(),
             facings: Vec::new(),

@@ -103,7 +103,9 @@ impl App {
             {
                 cast.hush(speaker);
             }
-            if let Some(speech) = speech {
+            // Qui se bat a les mains prises, et un mort n'en a plus l'usage.
+            let free = |who| self.scene.machine.combat_target(who).is_none() && !self.scene.machine.is_dead(who);
+            if let Some(speech) = speech.filter(|s| free(s.speaker)) {
                 let own = self.scene.contents.infos.get(&speech.info)
                     .and_then(|info| info.responses.get(speech.response))
                     .map_or(0, |phrase| phrase.gesture);
@@ -111,7 +113,7 @@ impl App {
                     self.speak_with_hands(speech);
                 }
             }
-        } else if let Some(speech) = speech.filter(|s| s.left > 1.5)
+        } else if let Some(speech) = speech.filter(|s| s.left > 1.5 && self.scene.machine.combat_target(s.speaker).is_none())
             && self.scene.cast_here().is_some_and(|cast| !cast.gesturing(speech.speaker))
         {
             // La phrase dure plus longtemps que son geste : un autre prend la suite.

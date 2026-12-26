@@ -25,6 +25,7 @@ use std::io::Read;
 use std::{io, path::Path};
 use std::sync::Arc;
 
+pub mod auras;
 pub mod combat_style;
 pub mod commute;
 pub mod cover;

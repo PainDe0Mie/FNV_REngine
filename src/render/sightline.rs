@@ -141,19 +141,19 @@ impl Sight {
         false
     }
 
-    /// La part des regards qui se perdent depuis cette fenêtre, déplacée de `shift`. `None` si elle
-    /// ne donne pas sur une pièce, ou si plus de `limit` se perdent.
+    /// Un seul rayon suffit pour écarter les fenêtres sans plancher à hauteur d'appui.
+    fn has_floor(&self, bay: &Bay, shift: [f32; 3]) -> bool {
+        let inward = vec3_normalize([-bay.normal[0], -bay.normal[1], 0.0]);
+        let step_in = plus(plus(bay.centre, shift, 1.0), inward, WALL + 20.0);
+        matches!(self.first(step_in, [0.0, 0.0, -1.0], 0.0), Some((t, true)) if t < bay.half_height() + 220.0)
+    }
+
+    /// La part des regards perdus au-dessus d'un plancher, ou `None` au-delà de la limite.
     fn lost(&self, bay: &Bay, shift: [f32; 3], limit: f32) -> Option<f32> {
         let inward = vec3_normalize([-bay.normal[0], -bay.normal[1], 0.0]);
         let side = [-inward[1], inward[0], 0.0];
         let (half, tall) = (bay.half_width(), bay.half_height());
         let centre = plus(bay.centre, shift, 1.0);
-        // Un plancher sous la fenêtre, à hauteur d'appui.
-        let step_in = plus(centre, inward, WALL + 20.0);
-        match self.first(step_in, [0.0, 0.0, -1.0], 0.0) {
-            Some((t, true)) if t < tall + 220.0 => {}
-            _ => return None,
-        }
         let mut lost = 0.0;
         let total = (SPOTS.len() * GLANCES.len()) as f32;
         for &(yaw, pitch) in &GLANCES {
@@ -206,37 +206,108 @@ impl Sight {
             .iter()
             .flat_map(|&z| (-n..=n).flat_map(move |x| (-n..=n).map(move |y| [x as f32 * step, y as f32 * step, z])))
             .collect();
-        // Ce que chaque déplacement donne à chaque fenêtre : rien, une pièce, ou une pièce vue par
-        // l'une de ses propres fenêtres.
-        let worth: Vec<Vec<f32>> = shifts
+        // Avant de lancer les soixante regards, supposer qu'aucun ne se perd. Le plancher
+        // et la présence d'une fenêtre en face donnent alors la meilleure note possible.
+        let mut worth: Vec<Vec<Rating>> = shifts
             .par_iter()
             .map(|&shift| {
                 bays.iter()
-                    .map(|bay| match self.lost(bay, shift, LOST) {
-                        Some(lost) => 1.0 - 2.0 * lost + 0.5 * f32::from(self.matches(bay, shift)),
-                        None => 0.0,
+                    .map(|bay| {
+                        if self.has_floor(bay, shift) {
+                            Rating::Pending(0.5 * f32::from(self.matches(bay, shift)))
+                        } else {
+                            Rating::Known(0.0)
+                        }
                     })
                     .collect()
             })
             .collect();
         for _ in 0..MAX_LOOKS {
-            let gain = |k: usize| -> f32 {
-                let served: f32 = worth[k].iter().zip(&chosen).filter(|(_, c)| c.is_none()).map(|(w, _)| w).sum();
-                // À service égal, le plus petit déplacement ; aucun ne vaut une fenêtre de moins.
-                served - 0.45 * vec3_dot(shifts[k], shifts[k]).sqrt() / (REACH * 1.5)
-            };
-            let Some(best) = (0..shifts.len()).max_by(|&a, &b| gain(a).total_cmp(&gain(b))) else { break };
-            if !worth[best].iter().zip(&chosen).any(|(&w, c)| w > 0.0 && c.is_none()) {
-                break;
-            }
+            let best = best_shift(&mut worth, &shifts, &chosen, |k, i| self.lost(&bays[i], shifts[k], LOST));
+            let mut changed = false;
             for (one, &w) in chosen.iter_mut().zip(&worth[best]) {
-                if one.is_none() && w > 0.0 {
+                if one.is_none() && w.value() > 0.0 {
                     *one = Some(shifts[best]);
+                    changed = true;
                 }
+            }
+            if !changed || chosen.iter().all(Option::is_some) {
+                break;
             }
         }
         chosen
     }
+}
+
+#[derive(Clone, Copy)]
+enum Rating {
+    /// Le bonus seul, avant les rayons.
+    Pending(f32),
+    Known(f32),
+}
+
+impl Rating {
+    fn value(self) -> f32 {
+        match self {
+            Self::Pending(bonus) => 1.0 + bonus,
+            Self::Known(value) => value,
+        }
+    }
+}
+
+/// Commencer par les déplacements les plus prometteurs. Dès qu'un déplacement ne peut
+/// plus gagner, ses autres fenêtres peuvent attendre le tour suivant.
+fn best_shift(
+    worth: &mut [Vec<Rating>],
+    shifts: &[[f32; 3]],
+    chosen: &[Option<[f32; 3]>],
+    lost: impl Fn(usize, usize) -> Option<f32> + Sync,
+) -> usize {
+    // Comme max_by sur la grille, donner l'égalité au dernier déplacement.
+    let compare = |a: &(f32, usize), b: &(f32, usize)| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1));
+    let gain = |k: usize, row: &[Rating]| {
+        // Refaire la même somme dans le même ordre pour conserver les arrondis.
+        let served: f32 = row.iter().zip(chosen).filter(|(_, c)| c.is_none()).map(|(w, _)| w.value()).sum();
+        (served - 0.45 * vec3_dot(shifts[k], shifts[k]).sqrt() / (REACH * 1.5), k)
+    };
+    let mut order: Vec<_> = worth.iter_mut().enumerate().map(|(k, row)| (gain(k, row), row)).collect();
+    order.sort_unstable_by(|a, b| compare(&b.0, &a.0));
+    let mut best = (f32::NEG_INFINITY, 0);
+    for batch in order.chunks_mut(2 * rayon::current_num_threads()) {
+        if !compare(&batch[0].0, &best).is_gt() {
+            break;
+        }
+        let winner = batch.par_iter_mut().map(|(bound, row)| {
+            let k = bound.1;
+            // Certaines façades ont plus de mille ouvertures. Limiter le nombre de sommes
+            // par ligne évite un coût quadratique. Entre deux sommes, la borne reste sûre.
+            let batch = row.len().div_ceil(32);
+            let mut changed = 0;
+            for (i, choice) in chosen.iter().enumerate() {
+                if choice.is_some() {
+                    continue;
+                }
+                let Rating::Pending(bonus) = row[i] else { continue };
+                if !compare(bound, &best).is_gt() {
+                    return best;
+                }
+                let value = lost(k, i).map_or(0.0, |loss| 1.0 - 2.0 * loss + bonus);
+                row[i] = Rating::Known(value);
+                if value < 1.0 + bonus {
+                    changed += 1;
+                    if changed == batch {
+                        *bound = gain(k, row);
+                        changed = 0;
+                    }
+                }
+            }
+            if changed == 0 { *bound } else { gain(k, row) }
+        }).max_by(compare).unwrap();
+        if compare(&winner, &best).is_gt() {
+            best = winner;
+        }
+    }
+    best.1
 }
 
 /// D'où partent les regards, en demi-largeurs et demi-hauteurs de la fenêtre.
@@ -328,5 +399,73 @@ mod tests {
         assert_eq!(sight.fit(&pane(-300.0)), [Some([0.0; 3])]);
         // Loin de tout, la vitre reste celle du jeu.
         assert_eq!(sight.fit(&pane(3000.0)), [None]);
+    }
+
+    #[test]
+    fn the_last_tie_wins_and_a_skipped_window_can_win_the_next_round() {
+        use Rating::{Known, Pending};
+        // Plus d'un lot, même sur une machine à beaucoup de cœurs.
+        let count = 2 * rayon::current_num_threads() + 8;
+        let mut shifts = vec![[300.0, 0.0, 0.0]; count];
+        shifts[..3].copy_from_slice(&[[-30.0, 0.0, 0.0], [30.0, 0.0, 0.0], [90.0, 0.0, 0.0]]);
+        let mut worth = vec![vec![Pending(0.0), Known(0.0), Pending(0.0)]; count];
+        // Les deux premiers se valent. Le troisième promet plus mais sa deuxième baie est bouchée.
+        worth[0] = vec![Pending(0.0), Pending(0.0), Known(0.0)];
+        worth[1] = worth[0].clone();
+        worth[2] = vec![Pending(0.5), Pending(0.0), Known(0.0)];
+        worth[3] = vec![Known(0.0), Known(0.0), Pending(0.5)];
+        let lost = |k, i| (k != 2 || i != 1).then_some(0.0);
+        let first = best_shift(&mut worth, &shifts, &[None; 3], lost);
+        assert_eq!(first, 1);
+        assert!(matches!(worth[3][2], Pending(_)));
+        let chosen = [Some(shifts[first]), Some(shifts[first]), None];
+        assert_eq!(best_shift(&mut worth, &shifts, &chosen, lost), 3);
+    }
+
+    #[test]
+    fn the_last_partial_sum_counts_on_a_large_facade() {
+        // 65 fenêtres : trois pertes par somme. La dernière, seule, départage deux poses.
+        let shifts = [[0.0; 3]; 2];
+        let mut worth = vec![vec![Rating::Pending(0.0); 65]; 2];
+        let chosen = vec![None; 65];
+        assert_eq!(best_shift(&mut worth, &shifts, &chosen, |k, i| {
+            if i == 64 && k == 1 { None } else { Some(0.0) }
+        }), 0);
+    }
+
+    #[test]
+    fn rejecting_losing_shifts_agrees_with_trying_every_ray() {
+        let mut walls = room([-600.0, 5.0, 0.0], [-10.0, 500.0, 250.0]);
+        walls.extend(room([10.0, 5.0, 0.0], [600.0, 500.0, 250.0]));
+        let mut windows = pane(-150.0);
+        windows[0].normal[1] = 1.0;
+        let sight = Sight::new(walls, windows);
+        let bays: Vec<_> = [-460.0, -35.0, 10.0, 590.0, 920.0].into_iter().flat_map(pane).collect();
+        let shifts: Vec<_> = (-10..=10).map(|x| [x as f32 * STEP, 0.0, 0.0]).collect();
+        let mut worth: Vec<Vec<_>> = shifts.iter().map(|&s| bays.iter().map(|b| {
+            Rating::Pending(0.5 * f32::from(sight.matches(b, s)))
+        }).collect()).collect();
+        let test = |k: usize, i: usize| {
+            sight.has_floor(&bays[i], shifts[k]).then(|| sight.lost(&bays[i], shifts[k], LOST)).flatten()
+        };
+        let full: Vec<Vec<f32>> = shifts.iter().enumerate().map(|(k, &s)| bays.iter().enumerate().map(|(i, b)| {
+            test(k, i).map_or(0.0, |loss| 1.0 - 2.0 * loss + 0.5 * f32::from(sight.matches(b, s)))
+        }).collect()).collect();
+        let mut chosen = vec![None; bays.len()];
+        for _ in 0..MAX_LOOKS {
+            let gain = |k: usize| {
+                let served: f32 = full[k].iter().zip(&chosen).filter(|(_, c)| c.is_none()).map(|(w, _)| w).sum();
+                served - 0.45 * vec3_dot(shifts[k], shifts[k]).sqrt() / (REACH * 1.5)
+            };
+            let expected = (0..shifts.len()).max_by(|&a, &b| gain(a).total_cmp(&gain(b))).unwrap();
+            let best = best_shift(&mut worth, &shifts, &chosen, test);
+            assert_eq!(best, expected);
+            for (i, one) in chosen.iter_mut().enumerate().filter(|(_, c)| c.is_none()) {
+                assert_eq!(worth[best][i].value(), full[best][i]);
+                if full[best][i] > 0.0 {
+                    *one = Some(shifts[best]);
+                }
+            }
+        }
     }
 }

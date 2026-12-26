@@ -261,6 +261,9 @@ pub struct TextureManager {
     previous_count: usize,
     /// Des matières entières, pour ce qui se dessine hors du décor : le Pip-Boy, un portrait.
     whole: HashMap<String, Arc<wgpu::BindGroup>>,
+    /// Vues propres aux matières portées. Une normale (None) et une couleur (Some(seuil))
+    /// ne se lisent pas de la même manière, même quand elles partagent un fichier.
+    worn: HashMap<(String, Option<u8>), wgpu::TextureView>,
     /// Les fichiers ont changé : un pack vient d'arriver.
     outdated: bool,
     pub(super) near: stream::Loader,
@@ -373,6 +376,7 @@ impl TextureManager {
             sources: HashMap::new(),
             previous_count: 0,
             whole: HashMap::new(),
+            worn: HashMap::new(),
             outdated: false,
             near: stream::Loader::default(),
             fills: Default::default(),
@@ -540,6 +544,7 @@ impl TextureManager {
     pub fn forget(&mut self, which: impl Fn(&str) -> bool) {
         // Le miroir compose une nouvelle peau à chaque retouche. Retirer seulement le
         // groupe laissait chaque couleur dans le cache des vues, et dans le budget du décor.
+        let before = self.whole.len();
         for (key, _) in self.cache.extract_if(|key, _| which(key)) {
             self.tints.remove(&key);
             self.whole.remove(&key);
@@ -548,6 +553,15 @@ impl TextureManager {
                 self.diffuse_views.remove(&(diffuse.to_owned(), threshold));
                 self.sources.remove(diffuse);
             }
+        }
+        if self.whole.len() != before {
+            self.worn.retain(|(path, cut), _| self.whole.keys().any(|key| {
+                let m = MaterialKey::parse(key);
+                match cut {
+                    Some(alpha) => path == m.diffuse && *alpha == m.threshold,
+                    None => m.normal == Some(path.as_str()),
+                }
+            }));
         }
         self.sweep();
     }
@@ -625,7 +639,10 @@ impl TextureManager {
         let (diffuse, normal) = material_paths(key);
         let scenery = matches!(prepared, PreparedTexture::Dds(_))
             && !diffuse.contains(':') && !is_interface(diffuse) && !is_distant(diffuse);
-        let read = normal.filter(|path| !self.normal_views.contains_key(*path) || self.reduced(path));
+        let read = normal.filter(|path| {
+            !self.normal_views.contains_key(*path)
+                || (self.reduced(path) && !self.worn.contains_key(&(path.to_string(), None)))
+        });
         let relief = read.and_then(|path| {
             let image = self.source.as_ref().and_then(|vfs| vfs.read_texture(path).ok())
                 .and_then(|bytes| prepare(bytes, self.supports_bc));
@@ -646,17 +663,35 @@ impl TextureManager {
         if !self.reduced(key) {
             return self.cache[key].clone();
         }
-        let color = match &prepared {
-            PreparedTexture::Dds(image) => stream::upload(device, queue, key, image, true, self.side),
-            PreparedTexture::Rgba8 { .. } => None,
+        // Le fond peut déjà avoir toute la couleur et ne manquer que de relief,
+        // ou l'inverse. Les autres matières de la tenue réutilisent la même vue.
+        let threshold = MaterialKey::parse(key).threshold;
+        let sharper = self.reduced(diffuse);
+        let color_key = (diffuse.to_owned(), Some(threshold));
+        if sharper && !self.worn.contains_key(&color_key) {
+            let PreparedTexture::Dds(image) = &prepared else { return self.cache[key].clone() };
+            let Some(view) = stream::upload(device, queue, diffuse, image, true, self.side) else {
+                return self.cache[key].clone();
+            };
+            self.worn.insert(color_key.clone(), view);
+        }
+        let relief_key = normal.filter(|path| self.reduced(path)).map(|path| (path.to_owned(), None));
+        if let (Some(id), Some(PreparedTexture::Dds(image))) = (&relief_key, relief)
+            && let Some(view) = stream::upload(device, queue, &id.0, &image, false, self.side)
+        {
+            self.worn.insert(id.clone(), view);
+        }
+        let sharp = relief_key.and_then(|id| self.worn.get(&id));
+        if !sharper && sharp.is_none() {
+            return self.cache[key].clone();
+        }
+        let color = if sharper {
+            &self.worn[&color_key]
+        } else {
+            let Some(view) = self.diffuse_views.get(&(color_key.0, threshold)) else { return self.cache[key].clone() };
+            view
         };
-        let sharper = relief.filter(|_| normal.is_some_and(|path| self.reduced(path)));
-        let normal = sharper.and_then(|image| match image {
-            PreparedTexture::Dds(image) => stream::upload(device, queue, key, &image, false, self.side),
-            PreparedTexture::Rgba8 { .. } => None,
-        });
-        let Some(color) = color else { return self.cache[key].clone() };
-        let group = self.dress(device, key, &color, normal.as_ref());
+        let group = self.dress(device, key, color, sharp);
         self.whole.insert(key.to_owned(), group.clone());
         group
     }
@@ -945,6 +980,7 @@ impl TextureManager {
         self.unmasked.clear();
         self.sources.clear();
         self.whole.clear();
+        self.worn.clear();
         self.uploaded_bytes = 0;
         self.water_bytes = 0;
         self.sky_bytes = 0;

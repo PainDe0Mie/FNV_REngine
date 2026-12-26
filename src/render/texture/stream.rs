@@ -460,6 +460,7 @@ impl TextureManager {
     /// décor. Garder sa clé comme pour les autres remplacements, jamais l'ancienne vue.
     pub(super) fn retire_whole(&mut self) {
         self.renewed.retain(|_, (old, _)| old.strong_count() > 0);
+        self.worn.clear();
         for (key, old) in self.whole.drain() {
             if Arc::strong_count(&old) > 1 {
                 self.near.offer(&key);
@@ -566,11 +567,14 @@ impl TextureManager {
     /// Les vues changent au chargement et quand le miroir oublie une couleur,
     /// pas à chaque déplacement du joueur.
     fn background(&mut self) -> u64 {
+        // Une tenue peut garder une grande image à côté de celle du décor.
+        // Le changement de tenue ne touche pas au compteur des envois de fond.
+        let fixed = self.water_bytes + self.sky_bytes + self.worn.values().map(super::view_bytes).sum::<u64>();
         let colors = self.diffuse_views.len();
         if let Some((sent, count, bytes)) = self.near.footprint
             && sent == self.uploaded_bytes && count == colors
         {
-            return bytes + self.water_bytes + self.sky_bytes;
+            return bytes + fixed;
         }
         // Un fichier peut fournir plusieurs découpes ou un relief et un masque à des tailles différentes.
         let views = self.diffuse_views.values().chain(self.hollow_views.values()).chain(
@@ -579,7 +583,7 @@ impl TextureManager {
         );
         let bytes = views.map(super::view_bytes).sum::<u64>();
         self.near.footprint = Some((self.uploaded_bytes, colors, bytes));
-        bytes + self.water_bytes + self.sky_bytes
+        bytes + fixed
     }
 
     /// Images en place (fond et détails supplémentaires) et cible, en octets.
@@ -1093,6 +1097,87 @@ mod tests {
     fn fabric(shade: u8) -> PreparedTexture {
         let levels = vec![(2048, 2, vec![shade; 16384]), (1024, 1, vec![shade; 4096])];
         PreparedTexture::Dds(DdsImage::from_levels(crate::formats::dds::DdsFormat::Rgba8, levels, false))
+    }
+
+    #[test]
+    fn a_worn_texture_unavailable_to_scenery_takes_its_own_space_once() {
+        let Some((device, queue, mut manager, _)) = loading() else { return };
+        manager.memory = 256 << 20;
+        manager.base = 1024;
+        manager.side = 2048;
+        manager.next_side = 2048;
+        let free = manager.room();
+        let key = "tenue.dds";
+        let worn = manager.insert_whole(&device, &queue, key, fabric(93));
+        assert!(!Arc::ptr_eq(&worn, &manager.get(key).unwrap()));
+        // Le fond garde le niveau 1024 × 1, le vêtement ses deux niveaux RGBA.
+        let total = 4096 + 16384 + 4096;
+        assert_eq!(manager.cache_bytes(), (total, 0, 256 << 20));
+        assert!(Arc::ptr_eq(&worn, &manager.get_whole(key).unwrap()));
+        assert_eq!(free - manager.room(), total as usize);
+        manager.next_side = 1024;
+        manager.poll_near(&device, &queue, &mut [], [0.; 3], 0, false);
+        assert_eq!(manager.cache_bytes().0, 4096);
+        assert!(manager.current(&worn).is_some());
+        manager.clear();
+        assert_eq!(free, manager.room());
+    }
+
+    #[test]
+    fn a_missing_sharper_normal_does_not_duplicate_a_complete_color() {
+        let Some((device, queue, mut manager, _)) = loading() else { return };
+        manager.base = 1024;
+        manager.side = 4096;
+        let key = "manteau.dds|plis_n.dds";
+        // La normale est réduite et sa source n'est plus disponible.
+        manager.insert_normal(&device, &queue, "plis_n.dds", Some(&fabric(128)), true);
+        let color = || PreparedTexture::Dds(DdsImage::from_levels(crate::formats::dds::DdsFormat::Rgba8,
+            vec![(4, 2, vec![130; 32])], false));
+        let base = manager.insert_ready(&device, &queue, key, color(), super::super::Opacity::Solid);
+        let before = manager.cache_bytes();
+        let worn = manager.insert_whole(&device, &queue, key, color());
+        assert!(Arc::ptr_eq(&base, &worn));
+        assert_eq!(manager.cache_bytes(), before);
+        assert!(manager.get_whole(key).is_none());
+    }
+
+    #[test]
+    fn forgetting_a_worn_texture_gives_the_memory_back_without_resetting_the_scene() {
+        let Some((device, queue, mut manager, _)) = loading() else { return };
+        manager.base = 1024;
+        manager.side = 2048;
+        let key = "avant-bras.dds";
+        manager.insert_whole(&device, &queue, key, fabric(200));
+        let a = manager.cache_bytes().0;
+        manager.insert_whole(&device, &queue, "epaule.dds", fabric(200));
+        assert_eq!(manager.cache_bytes().0, 2 * a);
+        manager.forget(|path| path == key);
+        assert_eq!(manager.cache_bytes().0, a);
+        assert_eq!(a, 24576);
+        manager.restart();
+        assert_eq!(manager.cache_bytes().0, 0);
+    }
+
+    #[test]
+    fn two_worn_materials_share_a_color_but_respect_its_cutout() {
+        let Some((device, queue, mut manager, _)) = loading() else { return };
+        manager.base = 1024;
+        manager.side = 2048;
+        let first = "tissu.dds||||100";
+        let second = "tissu.dds|absent.dds|||100";
+        let third = "tissu.dds||||128";
+        for key in [first, second, third] {
+            manager.insert_whole(&device, &queue, key, fabric(230));
+        }
+        assert_eq!(manager.worn.len(), 2);
+        assert_eq!(manager.cache_bytes().0, 2 * 24576);
+        assert!(!Arc::ptr_eq(&manager.get_whole(first).unwrap(), &manager.get_whole(second).unwrap()));
+        manager.forget(|s| s == first);
+        assert_eq!(manager.cache_bytes().0, 2 * 24576);
+        manager.forget(|s| s == second);
+        assert_eq!(manager.cache_bytes().0, 2 * 4096 + 20480);
+        manager.retire_whole();
+        assert_eq!(manager.cache_bytes().0, 2 * 4096);
     }
 
     #[test]

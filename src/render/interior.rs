@@ -109,6 +109,8 @@ struct MountStats {
 struct Prepared {
     path: String,
     submeshes: Vec<nif::NifSubMesh>,
+    /// La pose d'un habitant a déplacé des sommets du modèle.
+    posed: bool,
     /// Ses flammes et ses fumées : 230 pièces du jeu en ont.
     particle_systems: Vec<nif::NifParticleSystem>,
     collision: nif::CollisionMesh,
@@ -258,20 +260,22 @@ pub fn prepare(
             // La posture d'origine d'un corps est mise de côté avant la pose, qui l'écrase : c'est
             // d'elle que la scène animée repart à chaque image.
             let mut rest = Vec::new();
+            let mut posed = false;
             if let Some(rig) = rigs.as_ref().and_then(|rigs| rigs.for_model(&path)) {
                 let on_head = on_head.contains(&path);
                 let worn = people.wearers(&path).is_some();
                 if worn {
                     rest = world::living_shapes(rig, &model, on_head, true, &tints.motion, &path);
                 }
-                match on_head {
+                posed = match on_head {
                     true => rig.attach(&mut model, world::HEAD_BONE, rig.idle.start),
                     false => rig.pose(&mut model, rig.idle.start, worn),
-                };
+                } > 0;
             }
             model.particle_systems.retain(|system| !system.awaits_trigger);
             Ok(Prepared {
                 path,
+                posed,
                 submeshes: model.submeshes,
                 particle_systems: model.particle_systems,
                 collision: model.collision,
@@ -354,11 +358,13 @@ pub fn prepare(
     })
 }
 
-/// Relit les murs et les meubles d'une cellule close, pour y caler les vitres de sa façade.
+/// Rassemble les murs et les meubles d'une cellule close pour y caler les vitres de sa façade.
+/// La lecture anticipée vient souvent de les décoder. Réutiliser ces formes tant
+/// qu'elles sont dans leur posture d'origine et à la finesse demandée.
 ///
 /// Les habitants n'en sont pas : ils se déplacent. Les vitres et les voiles non plus, on voit à
 /// travers.
-pub fn sight(vfs: &VirtualFileSystem, contents: &esm::EsmContents, cell: u32) -> Option<Sight> {
+pub fn sight(vfs: &VirtualFileSystem, contents: &esm::EsmContents, cell: u32, room: Option<&Room>) -> Option<Sight> {
     let interior = contents.interiors.get(&cell)?;
     let mut by_model: HashMap<&str, Vec<&esm::Reference>> = HashMap::new();
     for reference in interior.references.iter().filter(|r| !r.initially_disabled) {
@@ -367,13 +373,28 @@ pub fn sight(vfs: &VirtualFileSystem, contents: &esm::EsmContents, cell: u32) ->
         }
     }
     let tints = super::face::SkinTints::new(std::iter::empty());
+    let mut ready = HashMap::new();
+    if let Some(room) = room.filter(|r| r.cell == cell && r.detail == tints.detail) {
+        for model in &room.prepared {
+            if !model.posed {
+                ready.insert(model.path.as_str(), model.submeshes.as_slice());
+            }
+        }
+    }
     let read: Vec<(Vec<_>, Vec<_>)> = by_model
         .into_par_iter()
         .filter_map(|(path, placed)| {
-            let model = super::face::read_model(vfs, contents, path, &tints).ok()?;
-            let glazed = windows::is_glazed(&model.submeshes);
+            let model;
+            let parts = match ready.get(path) {
+                Some(&parts) => parts,
+                None => {
+                    model = super::face::read_model(vfs, contents, path, &tints).ok()?;
+                    &model.submeshes[..]
+                }
+            };
+            let glazed = windows::is_glazed(parts);
             let (mut walls, mut panes) = (Vec::new(), Vec::new());
-            for part in model.submeshes.iter().filter(|s| s.material.blend == nif::BlendMode::Opaque) {
+            for part in parts.iter().filter(|s| s.material.blend == nif::BlendMode::Opaque) {
                 let backdrop = windows::is_backdrop(part, glazed);
                 for r in &placed {
                     let raw = shaders::create_instance_raw(r.position, r.rotation, r.scale, 0.0, 0);

@@ -131,6 +131,14 @@ impl Upscaled {
     }
 }
 
+/// Libère tous les contextes de ce fil, avant de quitter.
+///
+/// Chacun retient la carte graphique. Laissés là, ils ne partent qu'avec le programme, une fois les
+/// fils du pilote arrêtés : fermer la carte à ce moment-là plante chez NVIDIA.
+pub(super) fn close() {
+    ENGINES.with_borrow_mut(Vec::clear);
+}
+
 /// Libère les contextes dont les cibles ont disparu.
 pub(super) fn sweep() {
     ENGINES.with_borrow_mut(|engines| engines.retain(|(token, _)| token.strong_count() > 0));
@@ -240,5 +248,21 @@ mod tests {
     #[test]
     fn a_stronger_upscale_asks_for_more_offsets() {
         assert_eq!([1920, 1280, 960].map(|width| phases(width, 1920)), [8, 18, 32]);
+    }
+
+    #[test]
+    fn leaving_the_game_lets_go_of_the_filter_even_while_its_targets_live() {
+        let Some(gpu) = crate::render::Gpu::with(features) else { return };
+        if !available(&gpu.device) {
+            return;
+        }
+        let small = wgpu::Extent3d { width: 64, height: 64, depth_or_array_layers: 1 };
+        let targets = Upscaled::new(&gpu.device, small, (128, 128), wgpu::TextureFormat::Rg16Float);
+        let engine = Engine::new(&gpu.device, extent(&targets.travel), extent(&targets.output)).unwrap();
+        ENGINES.with_borrow_mut(|engines| engines.push((Arc::downgrade(&targets.token), engine)));
+        sweep();
+        assert_eq!(ENGINES.with_borrow(Vec::len), 1);
+        close();
+        assert!(ENGINES.with_borrow(Vec::is_empty));
     }
 }

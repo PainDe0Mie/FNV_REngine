@@ -1861,8 +1861,7 @@ impl LoadingScreen {
     }
 }
 
-/// La carte graphique, le temps d'un test. Une seule à la fois : le pilote NVIDIA plantait quand
-/// plusieurs tests ouvraient et fermaient chacun la leur en parallèle. Le jeu, lui, n'en a qu'une.
+/// La carte graphique, le temps d'un test. Une seule à la fois, comme dans le jeu.
 #[cfg(test)]
 pub(crate) struct Gpu {
     pub device: wgpu::Device,
@@ -1874,10 +1873,28 @@ pub(crate) struct Gpu {
 impl Gpu {
     /// Attend son tour. `None` sans carte.
     pub fn take() -> Option<Gpu> {
+        Self::with(|_| wgpu::Features::empty())
+    }
+
+    /// La même, avec ce que `features` demande à la carte.
+    pub fn with(features: impl FnOnce(&wgpu::Adapter) -> wgpu::Features) -> Option<Gpu> {
         static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        // Chercher la carte ouvre et referme aussi le pilote DX12. Refait à chaque test, cela le
+        // déchargeait sous ses propres fils, et il plantait. On la cherche donc une fois, dans Vulkan
+        // d'abord, comme le jeu.
+        static CARD: std::sync::LazyLock<Option<wgpu::Adapter>> = std::sync::LazyLock::new(|| {
+            [wgpu::Backends::VULKAN, wgpu::Backends::all()].into_iter().find_map(|backends| {
+                let mut options = wgpu::InstanceDescriptor::new_without_display_handle();
+                options.backends = backends;
+                pollster::block_on(wgpu::Instance::new(options).request_adapter(&Default::default())).ok()
+            })
+        });
         let turn = TURN.lock().unwrap_or_else(|failed| failed.into_inner());
-        let adapter = pollster::block_on(wgpu::Instance::default().request_adapter(&Default::default())).ok()?;
-        let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).ok()?;
+        let adapter = CARD.as_ref()?;
+        let features = features(adapter);
+        let limits = if features.is_empty() { wgpu::Limits::default() } else { adapter.limits() };
+        let wanted = wgpu::DeviceDescriptor { required_features: features, required_limits: limits, ..Default::default() };
+        let (device, queue) = pollster::block_on(adapter.request_device(&wanted)).ok()?;
         Some(Gpu { device, queue, _turn: turn })
     }
 }
@@ -2778,6 +2795,11 @@ impl Renderer {
 
     pub(crate) fn fsr3_available(&self) -> bool {
         fsr3::available(&self.device)
+    }
+
+    /// À appeler avant de quitter, sur le fil qui dessine.
+    pub(crate) fn close_filters() {
+        fsr3::close();
     }
 
     fn set_scale(&mut self, wanted: Scale, smooth: bool) {

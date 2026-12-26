@@ -4794,6 +4794,7 @@ impl ApplicationHandler for App {
         self.save_options();
         // Arrête le téléchargement, qui reprendra au prochain lancement.
         self.install = None;
+        Renderer::close_filters();
         // Quitter pendant l'attente : ne pas démonter la carte graphique sous le fil qui s'en
         // sert encore. Rien d'autre ne reste à écrire.
         if self.loading.is_some() {

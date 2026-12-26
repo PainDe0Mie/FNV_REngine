@@ -4292,9 +4292,12 @@ impl App {
         self.refresh_interface();
 
         let Some(renderer) = self.renderer.as_mut() else { return };
-        // Sans monde chargé, il n'y a que le menu : inutile de parcourir une scène vide, et le
-        // fond noir vaut mieux que la couleur de ciel.
-        let outcome = if self.world_loaded { renderer.render() } else { renderer.render_interface_only() };
+        // Le menu principal peut revenir alors que la scène précédente reste en mémoire.
+        let outcome = if self.world_loaded && self.menu.screen.world_visible() {
+            renderer.render()
+        } else {
+            renderer.render_interface_only()
+        };
 
         match outcome {
             Ok(()) => {}

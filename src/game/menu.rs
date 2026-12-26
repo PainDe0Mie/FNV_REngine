@@ -99,6 +99,14 @@ impl Screen {
     pub fn world_runs(self) -> bool {
         matches!(self, Screen::Playing)
     }
+
+    /// La pause laisse voir le monde arrêté. Les autres menus couvrent tout le cadre.
+    pub fn world_visible(self) -> bool {
+        match self {
+            Screen::Playing | Screen::Pause => true,
+            Screen::Main | Screen::Loading | Screen::Pipboy | Screen::Cinematic => false,
+        }
+    }
 }
 
 /// Ce qu'une entrée de menu déclenche.
@@ -1223,10 +1231,32 @@ mod tests {
     #[test]
     fn the_screen_says_what_the_game_should_do() {
         assert!(Screen::Playing.world_runs());
+        assert!(Screen::Playing.world_visible());
         assert!(!Screen::Playing.wants_cursor());
-        for screen in [Screen::Main, Screen::Loading, Screen::Pause, Screen::Pipboy] {
+        for screen in [Screen::Main, Screen::Loading, Screen::Pause, Screen::Pipboy, Screen::Cinematic] {
             assert!(!screen.world_runs(), "{screen:?}");
+            assert_eq!(screen.world_visible(), screen == Screen::Pause, "{screen:?}");
             assert!(screen.wants_cursor(), "{screen:?}");
+        }
+    }
+
+    /// Même sans XML ni affiches, un écran qui dispense du monde doit en cacher chaque bord.
+    #[test]
+    fn screens_that_skip_the_world_cover_the_whole_canvas() {
+        let esm = EsmContents::default();
+        let character = Character::new(&esm);
+        let mut menu = menu(Screen::Main);
+        menu.attach(Interface::new(Tiles::new(Default::default()), SystemColors::default(), &esm));
+        let mut list = DrawList::default();
+        for size in [(641, 479), (359, 727), (2711, 791)] {
+            let [w, h] = ui::canvas_size(size.0, size.1);
+            for screen in [Screen::Main, Screen::Pause, Screen::Loading, Screen::Playing, Screen::Pipboy, Screen::Cinematic] {
+                menu.go_to(screen);
+                menu.draw(&mut list, size, &esm, &character, None, &HudState::default());
+                let opaque = matches!(list.commands().next(), Some(ui::Command::Rect { rect, color })
+                    if *rect == Rect::new(0., 0., w, h) && color.a == 1.);
+                assert_eq!(opaque, !screen.world_visible(), "{screen:?} {size:?}");
+            }
         }
     }
 

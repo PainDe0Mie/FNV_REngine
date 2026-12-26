@@ -1843,7 +1843,7 @@ impl LoadingScreen {
         }
         self.ui.animate(&self.queue, self.start.elapsed().as_secs_f32());
         match Renderer::present_ui(&self.surface, &self.device, &self.queue, &self.ui) {
-            Ok(()) => self.frames += 1,
+            Ok(_) => self.frames += 1,
             Err(FrameError::Outdated) => {
                 self.surface.configure(&self.device, &self.config);
             }
@@ -4554,7 +4554,10 @@ impl Renderer {
     /// arrivent un à un et le buffer d'instances n'est dimensionné qu'à la fin — la parcourir
     /// avant n'aurait pas de sens, et déborderait.
     pub fn render_interface_only(&mut self) -> Result<(), FrameError> {
-        Self::present_ui(&self.surface, &self.device, &self.queue, &self.interface)
+        let draw_calls = Self::present_ui(&self.surface, &self.device, &self.queue, &self.interface)?;
+        // Le monde est toujours en mémoire mais aucun de ses triangles n'a été dessiné.
+        self.stats = FrameStats { draw_calls, instances_total: self.stats.instances_total, ..Default::default() };
+        Ok(())
     }
 
     /// De quoi redessiner l'attente sans le renderer, parti construire le monde.
@@ -4594,13 +4597,13 @@ impl Renderer {
 
     fn present_ui(
         surface: &wgpu::Surface<'_>, device: &wgpu::Device, queue: &wgpu::Queue, ui: &UiRenderer,
-    ) -> Result<(), FrameError> {
+    ) -> Result<u32, FrameError> {
         let (output, suboptimal) = acquire(surface)?;
         let view = output.texture.create_view(&wgpu::TextureViewDescriptor::default());
         let mut encoder = device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("Interface Encoder") });
 
-        {
+        let calls = {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Interface seule"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -4617,12 +4620,12 @@ impl Renderer {
                 multiview_mask: None,
                 timestamp_writes: None,
             });
-            ui.encode(&mut pass);
-        }
+            ui.encode(&mut pass)
+        };
 
         queue.submit(std::iter::once(encoder.finish()));
         queue.present(output);
-        if suboptimal { Err(FrameError::Outdated) } else { Ok(()) }
+        if suboptimal { Err(FrameError::Outdated) } else { Ok(calls) }
     }
 
     pub fn render(&mut self) -> Result<(), FrameError> {

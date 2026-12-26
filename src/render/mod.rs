@@ -4737,7 +4737,10 @@ impl Renderer {
         let mut costs = [Duration::ZERO; 3];
         let mut wait = Duration::ZERO;
         let mut peak = (Duration::ZERO, 1);
+        let mut times = crate::bench::samples(frames);
+        let mut intervals = crate::bench::samples(frames.saturating_sub(2));
         let start = Instant::now();
+        let mut last = start;
         // Deux images en vol au plus, comme la chaîne d'affichage du jeu. Sans cette attente, mille
         // images s'empilaient d'un coup dans la file de la carte, qui ne répondait plus à personne.
         for frame in 1..=frames {
@@ -4747,10 +4750,20 @@ impl Renderer {
                 wait += t.elapsed();
             }
             let sample = run(self);
+            let submitted = Instant::now();
+            // Une fois la file remplie, l’intervalle entre deux envois montre
+            // aussi les ralentissements quand la carte peine à suivre.
+            if frame > 2 {
+                intervals.push(submitted - last);
+            }
+            last = submitted;
             for (total, part) in costs.iter_mut().zip(sample) {
                 *total += part;
             }
             let work = sample.iter().sum::<Duration>();
+            // Même périmètre que le pic. Deux images peuvent finir ensemble,
+            // donc une attente de la file ne se rapporte pas à une image précise.
+            times.push(work);
             if work > peak.0 {
                 peak = (work, frame);
             }
@@ -4768,6 +4781,8 @@ impl Renderer {
              soumission {submit:.3}, attente explicite {:.3}. Pic hors attente explicite de {:.3} ms à l'image {}.",
             average(wait), peak.0.as_secs_f64() * 1000.0, peak.1,
         );
+        crate::bench::report("Rendu hors écran, hors attente explicite", times);
+        crate::bench::report("Intervalle entre soumissions, attente comprise", intervals);
 
         Ok(elapsed / frames)
     }

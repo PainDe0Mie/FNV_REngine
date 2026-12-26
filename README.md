@@ -262,6 +262,21 @@ Dans la console, `textures 0` à `textures 3` choisissent une taille, et `textur
 seul dit combien d’images sont affinées autour de vous. Les options `--screenshot`
 et `--bench` attendent qu’elles soient en place, jusqu’à 60 secondes.
 
+`--play --bench 200` mesure d’abord le jeu et la préparation de l’interface,
+puis le rendu hors écran du dernier état après une image d’échauffement.
+Les deux séries sont chronométrées séparément côté processeur. Les durées
+du rendu vont de la sélection à la soumission, qui peut bloquer dans le pilote.
+À partir de la troisième image, une autre ligne mesure les intervalles entre
+soumissions, attente comprise. Sur 200 images, elle décrit les 198 intervalles
+après le remplissage de la file. Un p99 bien au-dessus de la médiane signale
+des à-coups possibles. La moyenne et le débit de `[Main]` comprennent aussi
+l’attente des deux dernières images. Le temps GPU seul reste inconnu.
+
+La médiane fait la moyenne des deux durées centrales si leur nombre est pair.
+Les p95 et p99 donnent les plus petites durées couvrant au moins 95 % et
+99 % des images. Ils valent le maximum en dessous de 20 et 100 images
+respectivement. `--bench 0` mesure une image.
+
 Si le jeu s’arrête sur une erreur, une fenêtre dit laquelle, et le message reste dans
 `Plantage.txt`, à côté des réglages.
 

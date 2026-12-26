@@ -64,6 +64,7 @@
 static MEMORY: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 mod acting;
+mod bench;
 mod brawl;
 mod chatter;
 mod commute;
@@ -3967,16 +3968,21 @@ impl App {
     fn time_game(&mut self, frames: u32) {
         const STEP: f32 = 1.0 / 60.0;
         let mut costs = [0.0f64; 2];
+        let mut times = bench::samples(frames);
         for _ in 0..frames {
             let start = std::time::Instant::now();
             self.frame(STEP);
             let played = std::time::Instant::now();
             self.refresh_interface();
-            costs[0] += (played - start).as_secs_f64();
-            costs[1] += played.elapsed().as_secs_f64();
+            let ui = played.elapsed();
+            let game = played - start;
+            costs[0] += game.as_secs_f64();
+            costs[1] += ui.as_secs_f64();
+            times.push(game + ui);
         }
         let [play, interface] = costs.map(|cost| cost * 1000.0 / f64::from(frames));
         println!("[Mesure] Temps en ms/image, jeu {play:.3}, interface {interface:.3}.");
+        bench::report("Jeu et préparation de l’interface", times);
     }
 
     /// Enregistre `count` images de jeu successives, `nom_000.png` et suivantes. Une capture seule

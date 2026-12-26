@@ -922,8 +922,15 @@ pub struct ActorStats {
     /// Les dégâts d'une attaque de créature, à mains nues ou à crocs (`DATA`+8 d'un `CREA`) ;
     /// 0 pour un personnage, qui frappe avec son arme.
     pub attack_damage: i16,
-    /// Sa discrétion (`DNAM`+10 d'un `NPC_`), ce qui le rend attentif à ses poches.
-    pub sneak: u8,
+    /// Ses compétences (`DNAM` d'un `NPC_`), du Troc aux Mains nues.
+    pub skills: [u8; 14],
+}
+
+impl ActorStats {
+    /// Sa compétence, par numéro de caractéristique : 32 pour le Troc, 45 pour les Mains nues.
+    pub fn skill(&self, code: u32) -> f32 {
+        code.checked_sub(32).and_then(|rank| self.skills.get(rank as usize)).map_or(0.0, |&skill| f32::from(skill))
+    }
 }
 
 /// Un personnage de base (`NPC_`) ou une créature (`CREA`).
@@ -4015,9 +4022,10 @@ fn parse_actor(body: &[u8], creature: bool) -> Actor {
             (true, 10..) => u16_at(d, 8) as i16,
             _ => 0,
         };
-        let sneak = subrecord(body, b"DNAM").filter(|_| !creature).and_then(|d| d.get(10)).copied().unwrap_or(0);
+        let known = subrecord(body, b"DNAM").filter(|_| !creature).unwrap_or_default();
+        let skills = std::array::from_fn(|rank| known.get(rank).copied().unwrap_or(0));
         Some(ActorStats {
-            sneak, base_health, endurance, strength, level: word(8), attack_damage,
+            skills, base_health, endurance, strength, level: word(8), attack_damage,
             auto_calc: flags & 0x10 != 0, player_mult: flags & 0x80 != 0,
             min_level: word(10), max_level: word(12),
         })

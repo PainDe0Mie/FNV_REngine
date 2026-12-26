@@ -114,6 +114,7 @@ mod preferences;
 mod saves;
 mod score;
 mod sights;
+mod sparring;
 mod stealth;
 mod strays;
 mod street;

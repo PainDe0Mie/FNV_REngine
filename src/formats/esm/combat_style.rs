@@ -43,6 +43,12 @@ pub struct CombatStyle {
     /// tireur d'élite, 1 et 1 pour presque tous les autres.
     pub range: (f32, f32),
     pub allowed: Allowed,
+    /// La chance, sur cent, de parer un coup, et d'en porter un puissant.
+    pub block: u8,
+    pub power: u8,
+    /// Le poids de chaque coup puissant : sur place, en avant, en arrière, à gauche, à droite.
+    pub lunges: [u8; 5],
+    pub hold: Span,
     /// Pour fuir, il ne regarde que sa propre peau (`CSTD`+80, bit 2).
     pub personal: bool,
 }
@@ -63,6 +69,10 @@ impl Default for CombatStyle {
             fire: (2.0, 2.0),
             range: (1.0, 1.0),
             allowed: Allowed::Any,
+            block: 30,
+            power: 25,
+            lunges: [20; 5],
+            hold: (0.5, 1.5),
             personal: false,
         }
     }
@@ -93,6 +103,10 @@ impl CombatStyle {
                 2 => Allowed::Ranged,
                 _ => Allowed::Any,
             },
+            block: standard.get(36).copied().unwrap_or(0),
+            power: standard.get(52).copied().unwrap_or(0),
+            lunges: std::array::from_fn(|i| standard.get(64 + i).copied().unwrap_or(0)),
+            hold: if standard.len() >= 80 { span(standard, 72) } else { (0.0, 0.0) },
             personal: standard.get(80).is_some_and(|flags| flags & 4 != 0),
         })
     }
@@ -114,6 +128,8 @@ mod tests {
         assert_eq!(sniper.allowed, Allowed::Ranged);
         assert_eq!((style("csdeathclaw").dodge, style("csdeathclaw").lateral), (20, (0.25, 0.5)));
         assert_eq!(style("csprotectron").dodge, 0);
+        let claws = style("csdeathclaw");
+        assert_eq!((claws.block, claws.power, claws.lunges), (0, 50, [0, 40, 0, 30, 30]));
         // Un pillard du plugin nomme le sien.
         let raiders = esm.actors.values().filter(|a| a.combat_style == esm.forms_by_name["csraider"]).count();
         assert_eq!(raiders, 332);

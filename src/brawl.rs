@@ -18,12 +18,12 @@ use winit::keyboard::KeyCode;
 /// ne donne pas. 0,3 s est la valeur connue des jeux de la même famille.
 const HOLD: f32 = 0.3;
 /// Le temps de lever la garde : `Blend: 6` dans `1hmblockidle.kf`, à trente images par seconde.
-const RAISING: f32 = 0.2;
+pub(crate) const RAISING: f32 = 0.2;
 /// La garde arrête ce qui vient de face, jusqu'à cet écart du regard, en degrés. Approximation : la
 /// valeur de l'exécutable n'est pas dans le plugin.
 const COVER: f32 = 75.0;
-const MELEE: u32 = 38;
-const UNARMED: u32 = 45;
+pub(crate) const MELEE: u32 = 38;
+pub(crate) const UNARMED: u32 = 45;
 
 /// Dans quel sens on se déplace quand le coup part.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -60,7 +60,7 @@ impl Lunge {
         }
     }
 
-    fn bonus(self, data: &EsmContents) -> f32 {
+    pub(crate) fn bonus(self, data: &EsmContents) -> f32 {
         let (name, fallback) = match self {
             Lunge::Standing => ("fDamagePowerAttackStandBonus", 3.0),
             Lunge::Forward => ("fDamagePowerAttackForwardBonus", 2.0),
@@ -83,13 +83,13 @@ pub(crate) struct Brawl {
 }
 
 /// La part d'un coup que la garde retient.
-fn held_back(data: &EsmContents, skill: f32) -> f32 {
+pub(crate) fn held_back(data: &EsmContents, skill: f32) -> f32 {
     let percent = data.setting("fBlockSkillBase", 5.0) + data.setting("fBlockSkillMult", 0.3) * skill.clamp(0.0, 100.0);
     (percent / 100.0).clamp(0.0, data.setting("fBlockMax", 0.7))
 }
 
 /// `from` est devant quelqu'un qui se tient en `at` et regarde vers `forward`.
-fn in_front(at: [f32; 3], forward: [f32; 3], from: [f32; 3]) -> bool {
+pub(crate) fn in_front(at: [f32; 3], forward: [f32; 3], from: [f32; 3]) -> bool {
     let to = [from[0] - at[0], from[1] - at[1]];
     let (far, gaze) = (to[0].hypot(to[1]), forward[0].hypot(forward[1]));
     far < 1.0 || gaze <= 0.0 || (to[0] * forward[0] + to[1] * forward[1]) / (far * gaze) >= COVER.to_radians().cos()

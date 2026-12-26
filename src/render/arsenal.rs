@@ -11,6 +11,7 @@
 
 use super::*;
 use crate::game::animator::{Animator, Clip, Stance};
+use crate::brawl::Lunge;
 use crate::render::bust;
 
 /// Emplacements de rendu réservés à l'arme de chaque habitant en scène. Un fusil tient en quatre
@@ -33,6 +34,9 @@ pub(super) struct Kit {
     muzzle: Option<(usize, [f32; 3])>,
     /// Les gestes d'attaque : un seul pour une arme à feu, plusieurs coups de près.
     attacks: Vec<Arc<Clip>>,
+    /// Les coups puissants que ce corps sait porter avec elle, et la secousse d'un coup paré.
+    powers: Vec<(Lunge, Arc<Clip>)>,
+    parried: Option<Arc<Clip>>,
     /// Le geste de rechargement, et celui qui ouvre l'arme quand on la remplit cartouche par cartouche.
     reload: Option<Arc<Clip>>,
     open: Option<Arc<Clip>>,
@@ -146,6 +150,45 @@ impl Cast {
         Some(swing)
     }
 
+    /// Le geste d'un coup puissant, tiré selon le poids de chacun. `None` si son corps n'en a pas.
+    pub fn power(&mut self, reference: u32, weights: [u8; 5], drawn: f32) -> Option<(Lunge, Swing)> {
+        let person = self.resident(reference)?;
+        let powers = &self.drawn.get(&person)?.kit.powers;
+        let weight = |lunge: Lunge| Lunge::ALL.iter().position(|&l| l == lunge).map_or(0.0, |rank| f32::from(weights[rank]));
+        let mut left = drawn * powers.iter().map(|&(lunge, _)| weight(lunge)).sum::<f32>();
+        let (lunge, clip) = powers.iter().filter(|&&(lunge, _)| weight(lunge) > 0.0).find(|&&(lunge, _)| {
+            left -= weight(lunge);
+            left < 0.0
+        })?;
+        let (lunge, clip) = (*lunge, clip.clone());
+        let swing = Swing { hit: clip.hit(), duration: clip.animation.duration() };
+        self.animators.get_mut(person)?.0.perform(clip);
+        Some((lunge, swing))
+    }
+
+    /// Il a de quoi parer : une arme de mêlée ou ses poings, et un corps qui sait lever la garde.
+    pub fn can_guard(&self, reference: u32) -> bool {
+        self.resident(reference).is_some_and(|person| {
+            self.drawn.get(&person).is_some_and(|drawn| {
+                let stance = drawn.kit.stance;
+                matches!(stance, Stance::HandToHand | Stance::OneHandMelee | Stance::TwoHandMelee)
+                    && self.rig_of(person).moves.action(stance, animator::Action::Guard).is_some()
+            })
+        })
+    }
+
+    /// Lève sa garde, de 0 à 1.
+    pub fn guard(&mut self, reference: u32, level: f32) {
+        if let Some((animator, _)) = self.resident(reference).and_then(|person| self.animators.get_mut(person)) {
+            animator.guard(level);
+        }
+    }
+
+    /// La secousse d'un coup reçu sur la garde.
+    pub fn recoil(&mut self, reference: u32) {
+        self.handle(reference, |kit| kit.parried.clone(), false);
+    }
+
     /// Lui fait ouvrir son arme pour la remplir. `None` si elle se recharge d'un seul geste.
     pub fn open_breech(&mut self, reference: u32) -> Option<f32> {
         self.handle(reference, |kit| kit.open.clone(), false)
@@ -195,6 +238,13 @@ impl Cast {
         let code = record.map_or(255, |w| w.attack_anim);
         let attacks: Vec<Arc<Clip>> =
             animator::read_attacks(vfs, &rig.skeleton, &rig.folder, stance, code).into_iter().map(Arc::new).collect();
+        let blade = matches!(stance, Stance::HandToHand | Stance::OneHandMelee | Stance::TwoHandMelee);
+        let strong = |lunge: Lunge| {
+            let path = format!(r"{}\{}{}.kf", rig.folder, stance.prefix(), lunge.stem());
+            animator::read_clip(vfs, &rig.skeleton, &path).map(|clip| (lunge, Arc::new(clip)))
+        };
+        let powers = if blade { Lunge::ALL.into_iter().filter_map(strong).collect() } else { Vec::new() };
+        let parried = blade.then(|| animator::read_clip(vfs, &rig.skeleton, &animator::parried(&rig.folder, stance)).map(Arc::new)).flatten();
         let stem = record.filter(|_| stance.shoots()).map(|w| format!(r"{}\{}reload{}", rig.folder, stance.prefix(), reload_letter(w.reload_anim)));
         let gesture = |tail: &str| {
             let path = format!("{}{tail}.kf", stem.as_ref()?);
@@ -215,10 +265,11 @@ impl Cast {
             false => None,
         };
         println!(
-            "[Combat] {} : {} pièce(s), {} geste(s) d'attaque, rechargement {:.2} s ({}).",
+            "[Combat] {} : {} pièce(s), {} geste(s) d'attaque, {} coup(s) puissant(s), rechargement {:.2} s ({}).",
             model.as_deref().unwrap_or("sans arme à montrer"),
             pieces.len(),
             attacks.len(),
+            powers.len(),
             reload.as_ref().map_or(0.0, |clip| clip.animation.duration()),
             rig.folder,
         );
@@ -226,7 +277,7 @@ impl Cast {
         // La scène des visages tient un rang par morceau : une arme n'a pas d'expression.
         self.faces.parts.extend(pieces.iter().map(|_| None));
         self.parts.extend(pieces);
-        Kit { weapon, stance, parts: (first..self.parts.len()).collect(), muzzle, attacks, reload, open }
+        Kit { weapon, stance, parts: (first..self.parts.len()).collect(), muzzle, attacks, powers, parried, reload, open }
     }
 }
 

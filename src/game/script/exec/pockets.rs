@@ -39,7 +39,7 @@ impl Machine {
     /// La chance de déplacer pour `value` capsules sans qu'il le sente, sur cent.
     fn pocket_chance(&self, who: u32, value: f32) -> f32 {
         let setting = |name: &str, usual: f32| self.settings.get(name).copied().unwrap_or(usual);
-        let theirs = self.facts_of(who).and_then(|facts| facts.stats).map_or(USUAL, |stats| f32::from(stats.sneak));
+        let theirs = self.facts_of(who).and_then(|facts| facts.stats).map_or(USUAL, |stats| stats.skill(SNEAK));
         let chance = setting("fpickpocketactorskillbase", 40.0)
             + setting("fpickpocketactorskillmult", 0.6) * self.player_value(SNEAK)
             + setting("fpickpockettargetskillbase", 0.0)
@@ -78,7 +78,8 @@ mod tests {
     fn street(creature: bool) -> Machine {
         let mut esm = EsmContents::default();
         esm.bases.insert(MARK, 0x10);
-        let stats = crate::formats::esm::ActorStats { base_health: 50, level: 1, sneak: 20, ..Default::default() };
+        let mut stats = crate::formats::esm::ActorStats { base_health: 50, level: 1, ..Default::default() };
+        stats.skills[10] = 20;
         esm.actors.insert(0x10, Actor { stats: Some(stats), creature, ..Default::default() });
         Machine::load(&esm)
     }

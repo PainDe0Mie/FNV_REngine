@@ -142,6 +142,12 @@ faire les poches. Chaque objet pris est un tirage, selon votre Discrétion, la s
 l'objet. S'il vous surprend, il se retourne contre vous et ne s'y laissera plus prendre. On ne lui
 glisse rien, sauf une grenade ou une mine : elle part trois secondes plus tard.
 
+## Corps à corps
+
+Tenez le bouton d'attaque pour un coup puissant, dont la force dépend de votre déplacement, et le clic
+droit pour parer de face. Vos adversaires savent faire les deux, chacun selon son style de combat du
+jeu : un homme pare trois coups sur dix, un écorcheur jamais, mais un de ses coups sur deux est puissant.
+
 ## Options
 
 Ouvrez **Options → Audio** depuis le menu principal ou la pause. Avec les fichiers XML

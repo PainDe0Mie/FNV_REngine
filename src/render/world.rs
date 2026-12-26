@@ -33,7 +33,7 @@ mod restyle;
 #[path = "auras.rs"]
 mod auras;
 #[path = "arsenal.rs"]
-pub(super) mod arsenal;
+pub(crate) mod arsenal;
 #[path = "corpse.rs"]
 pub(super) mod corpse;
 #[path = "maim.rs"]

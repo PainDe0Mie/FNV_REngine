@@ -112,6 +112,7 @@ pub(crate) struct Hostiles {
     pub(crate) tactics: crate::tactics::Tactics,
     pub(crate) magazines: crate::magazines::Magazines,
     pub(crate) flights: crate::flight::Flights,
+    pub(crate) guards: crate::sparring::Guards,
     /// Depuis combien de temps chacun se bat sans avoir appelé à l'aide ; l'infini une fois que c'est fait.
     calls: HashMap<u32, f32>,
 }
@@ -123,6 +124,8 @@ struct Blow {
     target: u32,
     /// Temps avant qu'il porte.
     left: f32,
+    /// Ce qu'un coup puissant ajoute.
+    force: f32,
 }
 
 impl Hostiles {
@@ -133,6 +136,11 @@ impl Hostiles {
         let dry = &self.magazines.dry;
         let has_ammo = |weapon| !dry.contains(&(reference, weapon));
         self.attacks.entry(reference).or_insert_with(|| attack_of(contents, reference, change, manner, holds, has_ammo))
+    }
+
+    /// Quelqu'un lui porte un coup de près.
+    pub(crate) fn struck_at(&self, actor: u32) -> bool {
+        self.blows.iter().any(|blow| blow.target == actor)
     }
 
     /// Il n'a plus les mêmes armes : il choisira de nouveau.
@@ -279,8 +287,11 @@ impl App {
                 }
             }
             let ready = self.draw(actor, attack.weapon);
+            if !attack.ranged {
+                self.keep_guard(actor, &attack.style, feet, dt);
+            }
             let cooldown = self.hostiles.cooldowns.entry(actor).or_insert(attack.interval * 0.5);
-            *cooldown = (*cooldown - dt).max(ready).max(self.hostiles.flinches.busy(actor));
+            *cooldown = (*cooldown - dt).max(ready).max(self.hostiles.flinches.busy(actor)).max(self.hostiles.guards.busy(actor));
             // L'allonge se compte au sol : le torse visé est plus haut que les crocs d'un gecko,
             // et la distance en trois dimensions le ferait venir se coller aux jambes.
             // Au bout de sa portée, un tireur ne court pas après chaque pas de sa cible : il tire
@@ -314,7 +325,10 @@ impl App {
                     if attack.ranged && !self.take_rounds(actor, attack.weapon) {
                         continue;
                     }
-                    let swing = self.scene.cast_here().and_then(|cast| cast.attack(actor)).unwrap_or_default();
+                    let (swing, force) = match attack.ranged {
+                        true => (self.scene.cast_here().and_then(|cast| cast.attack(actor)).unwrap_or_default(), 1.0),
+                        false => self.blow_of(actor, &attack.style),
+                    };
                     // Un coup de près se finit avant le suivant ; un tir, lui, coupe le recul.
                     let pause = if attack.ranged { attack.interval } else { attack.interval.max(swing.duration) };
                     self.hostiles.cooldowns.insert(actor, pause);
@@ -328,7 +342,7 @@ impl App {
                                 self.take_cover(actor, &attack.style, feet, foe, &residents);
                             }
                         }
-                        false => self.hostiles.blows.push(Blow { actor, target, left: swing.hit }),
+                        false => self.hostiles.blows.push(Blow { actor, target, left: swing.hit, force }),
                     }
                 }
             } else {
@@ -353,6 +367,7 @@ impl App {
         self.forget_searches(&still);
         self.hostiles.magazines.forget(&still);
         self.hostiles.flights.forget(&still);
+        self.drop_guards(&still);
         self.hostiles.calls.retain(|actor, _| still.contains(actor));
         let stopped = self.hostiles.tactics.forget(&still, dt);
         self.hostiles.chasing.extend(stopped);
@@ -524,14 +539,15 @@ impl App {
         let player = self.scene.machine.player_form();
         let place = |form: u32| residents.iter().find(|(r, _)| *r == form).map(|&(_, at)| at);
         let landing: Vec<Blow> = landing;
-        for Blow { actor, target, .. } in landing {
+        for Blow { actor, target, force, .. } in landing {
             let Some(feet) = place(actor).filter(|_| self.scene.machine.can_act(actor)) else { continue };
             let aim = match target == player {
                 true => exposed.then_some(chest),
                 false => place(target).filter(|_| self.scene.machine.can_target(target)).map(raise),
             };
             let Some(aim) = aim else { continue };
-            let attack = self.attack_by(actor);
+            let mut attack = self.attack_by(actor);
+            attack.damage *= force;
             if flat(feet, aim) <= attack.reach * LUNGE && (aim[2] - feet[2]).abs() <= CLIMB {
                 self.strike(actor, target, &attack, feet, aim);
             }
@@ -651,7 +667,11 @@ impl App {
             return;
         }
         // La garde passe avant : elle affaiblit le coup, et l'armure prend sa part du reste.
-        let kept = if attack.ranged || target != player { 1.0 } else { self.parry(feet) };
+        let kept = match target == player {
+            _ if attack.ranged => 1.0,
+            true => self.parry(feet),
+            false => self.ward(target, feet),
+        };
         let data = &self.scene.contents;
         let machine = &mut self.scene.machine;
         let body = if target == player {
@@ -666,7 +686,7 @@ impl App {
             // décharge de chevrotine ne se résume pas à une seule grosse balle.
             let mut worst = 0.0f32;
             for shot in 0..landed as u32 {
-                let dealt = machine.strike(target, actor, attack.weapon, attack.damage);
+                let dealt = machine.strike(target, actor, attack.weapon, attack.damage * kept);
                 worst = worst.max(dealt);
                 if let Some(p) = part(shot).filter(|_| dealt > 0.0) {
                     machine.wound(target, p, dealt, attack.weapon, actor);

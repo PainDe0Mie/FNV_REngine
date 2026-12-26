@@ -489,6 +489,7 @@ impl App {
             if self.scene.machine.is_dead(target) {
                 self.desecrate(target, eye, forward, None, form, force);
             }
+            let force = force * self.ward(target, feet);
             let damage = self.scene.machine.hit_with(target, player, form, force);
             self.scene.machine.wear_weapon();
             self.shove(target, std::array::from_fn(|k| eye[k] + forward[k] * distance), forward, form, damage);

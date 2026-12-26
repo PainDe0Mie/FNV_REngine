@@ -1355,8 +1355,10 @@ impl App {
         let mut halted = Vec::new();
         for (&actor, directed) in self.directed.iter_mut() {
             // Le paquet peut précéder la perte de connaissance. Garder la
-            // consigne en attente jusqu'au réveil, salutation comprise.
-            if (directed.arrived && !directed.talk) || !self.scene.machine.can_act(actor) {
+            // consigne en attente jusqu'au réveil, salutation comprise. Et jusqu'à la fin du
+            // combat : on ne vient pas faire la conversation en se battant.
+            let taken = !self.scene.machine.can_act(actor) || self.scene.machine.combat_target(actor).is_some();
+            if (directed.arrived && !directed.talk) || taken {
                 continue;
             }
             let Some(&(_, position)) = residents.iter().find(|(r, _)| *r == actor) else { continue };
@@ -1593,6 +1595,11 @@ mod tests {
         });
         app.handle_arrivals([36_000.0, 0.0, 0.0], &[(101, here)]);
         assert!(app.directed[&101].talk);
+        // Ni en plein combat.
+        app.scene.machine.start_combat(101, app.scene.machine.player_form());
+        app.handle_arrivals([600.0, 0.0, 0.0], &[(101, here)]);
+        assert!(app.directed[&101].talk);
+        app.scene.machine.stop_combat(101);
         app.handle_arrivals([600.0, 0.0, 0.0], &[(101, here)]);
         assert!(!app.directed[&101].talk);
     }

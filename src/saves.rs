@@ -1440,7 +1440,7 @@ impl App {
         self.scene.sky.set_hour(s.hour);
         self.audio.set_hour(s.hour);
         if let Some(r) = &mut self.renderer {
-            r.set_atmosphere(self.scene.sky.atmosphere())
+            self.scene.sync_atmosphere(r);
         }
         self.outdoor_feet = s.outdoor.unwrap_or(self.player.feet);
         self.hide_collected();

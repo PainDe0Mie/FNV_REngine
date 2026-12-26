@@ -148,6 +148,9 @@ impl App {
             }
         }
         self.blast_player(blast.damage, blast.force, blast.radius, blast.through, heart);
+        if let Some(fallout) = blast.fallout {
+            self.scene.machine.irradiate(at, fallout);
+        }
         self.blast_objects(blast.force, blast.radius, heart);
         if blast.damage > 0.0 {
             self.blast_wrecks(blast.damage, heart, blast.through, &|far| share(far, blast.radius));

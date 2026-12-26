@@ -124,6 +124,8 @@ struct Level {
     color: [f32; 3],
     near: f32,
     density: f32,
+    /// Le genre de cette eau (`WATR`), pour qui y entre ou la boit.
+    kind: u32,
 }
 
 impl Level {
@@ -139,7 +141,12 @@ impl Level {
             } else {
                 0.
             },
+            kind: 0,
         }
+    }
+
+    fn of(self, kind: u32) -> Self {
+        Self { kind, ..self }
     }
 }
 
@@ -219,6 +226,11 @@ impl Renderer {
     /// Surface la plus haute du lieu courant, sans test de terrain ou de collision.
     pub fn water_height_at(&self, x: f32, y: f32) -> Option<f32> {
         self.water.at(self.here, x, y).map(|l| l.height)
+    }
+
+    /// La même, avec le genre de l'eau (`WATR`).
+    pub fn water_at(&self, x: f32, y: f32) -> Option<(f32, u32)> {
+        self.water.at(self.here, x, y).map(|l| (l.height, l.kind))
     }
 }
 
@@ -399,7 +411,7 @@ pub(super) fn mount_world(
         let p = c.water.types.get(&kind).unwrap_or(&fallback);
         r.water
             .grid
-            .insert((location, cell.grid), Level::new(cell.height, p, true));
+            .insert((location, cell.grid), Level::new(cell.height, p, true).of(kind));
         let batch = batches
             .entry((kind, noise))
             .or_insert_with(|| Batch::new(Mesh::plane(), p, noise, location));
@@ -435,7 +447,7 @@ pub(super) fn mount_room(
     if let Some((height, source)) = c.water.interiors.get(&cell) {
         let fallback = Profile::default();
         let p = c.water.types.get(&source.kind).unwrap_or(&fallback);
-        r.water.rooms.insert(location, Level::new(*height, p, true));
+        r.water.rooms.insert(location, Level::new(*height, p, true).of(source.kind));
         let mut batch = Batch::new(Mesh::plane(), p, &source.noise, location);
         // Une pièce a son propre repère, sans grille XCLC.
         let extent = refs
@@ -477,7 +489,7 @@ fn placed<'a>(
             .chunks_exact(3)
             .map(|idx| [point(idx[0]), point(idx[1]), point(idx[2])])
             .collect();
-        let level = Level::new(a.position[2], p, base.flags & 0x80000000 == 0);
+        let level = Level::new(a.position[2], p, base.flags & 0x80000000 == 0).of(base.kind);
         r.water
             .patches
             .entry(location)

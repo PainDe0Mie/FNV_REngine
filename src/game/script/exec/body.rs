@@ -4,7 +4,7 @@
 //! la Force du Buffout, les points de vie d'un steak qui remontent un à un, le bonus de nuit de
 //! « Noctambule ». Tout se résume en une table de [`Modifiers`], que le moteur ajoute à la fiche.
 //!
-//! Trois règles du jeu, relevées dans `FalloutNV.esm` :
+//! Deux règles du jeu, relevées dans `FalloutNV.esm` :
 //!
 //! - un effet « qui se reprend » prête sa valeur le temps qu'il dure ; les autres la donnent, d'un
 //!   coup ou tant par seconde. Deux doses d'un même objet prolongent un prêt au lieu de l'additionner,
@@ -12,8 +12,10 @@
 //! - la Médecine multiplie les remèdes et la Survie ce que rend la nourriture, par
 //!   1 + 2 × compétence / 100 (`fMagicMedicineSkillMult` et `fMagicSurvivalSkillMult`, 2) : un
 //!   stimpak de 30 PV en rend 39 à 15 de Médecine, 90 à 100. La Survie n'agit ici que sur les points
-//!   de vie, pas sur le point de Force d'un steak ;
-//! - le mode Hardcore n'existe pas encore : les effets qu'il conditionne (fonction 586) ne jouent pas.
+//!   de vie, pas sur le point de Force d'un steak.
+//!
+//! Ce qui s'accumule sans être un effet est ailleurs : [`super::survival`], [`super::addiction`] et
+//! [`super::hardcore`].
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -26,16 +28,19 @@ use super::{Code, Context, Effect, EsmContents, Machine, Value};
 use crate::formats::esm::magic::{Change, Dose, EffectKind, Magic, Maths};
 use crate::formats::esm::dialogue::Condition;
 
+const ENDURANCE: u32 = 7;
 const LUCK: u32 = 11;
 const AP: u32 = 12;
 pub(super) const CRIT_CHANCE: u32 = 14;
 pub(super) const HEALTH: u32 = 16;
 const DAMAGE_RESISTANCE: u32 = 18;
-const RADIATION_RESISTANCE: u32 = 20;
+pub(super) const RADIATION_RESISTANCE: u32 = 20;
 const MEDICINE: u32 = 37;
 const SURVIVAL: u32 = 44;
-/// Les radiations accumulées, de 0 à 1000.
-pub const RADS: u32 = 54;
+pub use super::survival::felt::RADS;
+use super::survival::felt::{HUNGER, SLEEP, THIRST};
+/// Prêtée par le Med-X : la douleur ne compte plus, ni celle des membres, ni celle du manque.
+const PAINLESS: u32 = 72;
 const DAMAGE_THRESHOLD: u32 = 76;
 
 /// Au-delà, une résistance ne protège plus davantage. La limite est celle de l'exécutable.
@@ -54,6 +59,7 @@ pub mod point {
     pub const EXPERIENCE: u8 = 9;
     pub const SKILL_POINTS: u8 = 10;
     pub const SKILL_BOOK: u8 = 11;
+    pub const ADDICTION: u8 = 23;
     pub const CHEM_DURATION: u8 = 25;
     pub const RELOAD_SPEED: u8 = 37;
     pub const AP_REGEN: u8 = 39;
@@ -106,8 +112,10 @@ enum Act {
     RestoreLimbs,
     /// Prête sa valeur, et la reprend à la fin.
     Lend,
-    /// Un script, dont le bloc `ScriptEffectFinish` attend.
+    /// Un script : son bloc `ScriptEffectUpdate` tourne, et `ScriptEffectFinish` attend.
     Script(u32),
+    /// Une prise de drogue dont le corps se souvient ; voir [`super::addiction`].
+    Usage,
 }
 
 /// Un effet en cours sur le joueur.
@@ -276,8 +284,24 @@ impl Machine {
             }
             self.dose(item, kind, &dose);
         }
+        self.risk_addiction(item, consumable);
         self.refresh_body();
         Some(Taken::Done { sound: consumable.sound })
+    }
+
+    /// Les prises de drogues du même manque dont le corps se souvient, additionnées.
+    pub(super) fn recent_use(&self, withdrawal: u32) -> f32 {
+        let of_it = self.player.effects.iter().filter(|e| e.act == Act::Usage && self.withdrawal_of(e.source) == withdrawal);
+        of_it.map(|e| e.amount).sum()
+    }
+
+    /// Une drogue de ce manque agit-elle encore ?
+    pub(super) fn is_high(&self, withdrawal: u32) -> bool {
+        self.player.effects.iter().any(|e| e.act != Act::Usage && self.withdrawal_of(e.source) == withdrawal)
+    }
+
+    fn withdrawal_of(&self, item: u32) -> u32 {
+        self.body.magic.consumables.get(&item).map_or(0, |drug| drug.withdrawal)
     }
 
     /// Tient les statistiques de ce que le joueur avale.
@@ -321,7 +345,7 @@ impl Machine {
     }
 
     /// Applique au joueur les effets d'une capacité (`CastImmediateOnSelf`).
-    fn cast_on_player(&mut self, spell: u32) {
+    pub(super) fn cast_on_player(&mut self, spell: u32) {
         let magic = self.body.magic.clone();
         for dose in magic.spells.get(&spell).into_iter().flatten() {
             if self.qualifies(&dose.conditions) && let Some(&kind) = magic.kinds.get(&dose.kind) {
@@ -334,7 +358,8 @@ impl Machine {
     /// Met fin aux effets en cours : ceux de `spell`, ou tous. Ils s'achèvent au tour suivant, comme s'ils
     /// étaient arrivés à leur terme.
     pub(super) fn dispel(&mut self, spell: Option<u32>) {
-        for effect in self.player.effects.iter_mut().filter(|e| spell.is_none_or(|spell| e.source == spell)) {
+        let ends = |e: &&mut ActiveEffect| e.act != Act::Usage && spell.is_none_or(|spell| e.source == spell);
+        for effect in self.player.effects.iter_mut().filter(ends) {
             effect.left = 0.0;
         }
     }
@@ -342,10 +367,11 @@ impl Machine {
     fn dose(&mut self, source: u32, kind: EffectKind, dose: &Dose) {
         let signed = if kind.harms { -dose.magnitude } else { dose.magnitude };
         let act = match kind.archetype {
+            _ if dose.kind == super::addiction::MONITOR => Act::Usage,
             EffectKind::SCRIPT => {
-                let slots = self.run_effect(kind.script, &Event::ScriptEffectStart, Vec::new());
+                let slots = self.run_effect(kind.script, &Event::ScriptEffectStart, Vec::new(), 0.0);
                 if dose.duration <= 0.0 {
-                    self.run_effect(kind.script, &Event::ScriptEffectFinish, slots);
+                    self.run_effect(kind.script, &Event::ScriptEffectFinish, slots, 0.0);
                     return;
                 }
                 self.player.effects.push(ActiveEffect {
@@ -355,6 +381,7 @@ impl Machine {
             }
             EffectKind::RESTORE_LIMBS if dose.duration > 0. => Act::RestoreLimbs,
             EffectKind::RESTORE_LIMBS => return self.restore_limbs(signed),
+
             0 | EffectKind::STIMPAK if kind.value >= 0 => match (kind.recovers, dose.duration > 0.0) {
                 (true, true) => Act::Lend,
                 (false, true) => Act::PerSecond,
@@ -379,8 +406,7 @@ impl Machine {
         }
     }
 
-    /// Change pour de bon une réserve : les points de vie ou les radiations. Les besoins du mode
-    /// Hardcore (73 à 75) n'existent pas encore.
+    /// Change pour de bon une réserve : les points de vie, les radiations ou un besoin du mode Hardcore.
     pub(super) fn change(&mut self, value: u32, by: f32) {
         match value {
             _ if LIMBS.contains(&value) => self.change_limb(self.player_form, value, Own::Heal(by)),
@@ -406,28 +432,47 @@ impl Machine {
                 let rads = self.player.values.entry(RADS).or_insert(0.0);
                 *rads = (*rads + taken).clamp(0.0, 1000.0);
             }
+            // Le même sens : l'eau « restaure » la soif, un whisky l'« abîme ».
+            THIRST | HUNGER | SLEEP if self.player.hardcore => {
+                let need = self.player.values.entry(value).or_insert(0.0);
+                *need = (*need - by).clamp(0.0, 1000.0);
+            }
             _ => {}
         }
     }
 
     /// La part de ce qu'il subit que le joueur garde, face à une résistance en pour cent.
     pub(super) fn player_resistance(&self, code: u32) -> f32 {
-        1.0 - self.body.modifiers.get(code).min(MAX_RESISTANCE) / 100.0
+        1.0 - (self.innate_resistance(code) + self.body.modifiers.get(code)).min(MAX_RESISTANCE) / 100.0
+    }
+
+    /// Chaque point d'Endurance après le premier protège des radiations à 2 %. Le calcul est à
+    /// l'exécutable : `FalloutNV.esm` n'a pas de réglage pour lui, et le chiffre vient du guide du jeu.
+    fn innate_resistance(&self, code: u32) -> f32 {
+        if code != RADIATION_RESISTANCE {
+            return 0.0;
+        }
+        let value = |code| self.player.values.get(&code).copied();
+        2.0 * (value(ENDURANCE).unwrap_or(1.0) - 1.0).max(0.0) + value(code).unwrap_or(0.0)
     }
 
     pub(super) fn damage_resisted(&self) -> f32 {
         self.player_resistance(DAMAGE_RESISTANCE)
     }
 
-    /// Un bloc d'un script d'effet, au nom du joueur. Rend ses variables.
-    pub(super) fn run_effect(&mut self, script: u32, event: &Event, mut slots: Vec<Value>) -> Vec<Value> {
+    /// Un bloc d'un script d'effet, au nom du joueur, `elapsed` secondes après le précédent. Rend ses
+    /// variables.
+    pub(super) fn run_effect(&mut self, script: u32, event: &Event, mut slots: Vec<Value>, elapsed: f32) -> Vec<Value> {
         let Some(routine) = self.routines.get(&script).cloned() else { return slots };
         slots.resize(routine.variables.len(), Value::ZERO);
         let Some(body) = routine.handler(event).map(|h| h.body.clone()) else { return slots };
+        if body.is_empty() {
+            return slots;
+        }
         // L'exécution range les variables sous le nom du porteur, ici le joueur : on les reprend, sans
         // déranger celles qu'il aurait déjà.
         let before = self.memory.remove(&self.player_form);
-        let context = Context { self_ref: self.player_form, action: self.player_form, slots, elapsed: 0.0, routine };
+        let context = Context { self_ref: self.player_form, action: self.player_form, slots, elapsed, routine };
         self.execute_body(&body, context);
         let after = self.memory.remove(&self.player_form).unwrap_or_default();
         if let Some(before) = before {
@@ -440,6 +485,7 @@ impl Machine {
 
     pub(super) fn tick_body(&mut self, dt: f32) {
         self.recover_ap(dt);
+        self.tick_survival(dt);
         let mut effects = std::mem::take(&mut self.player.effects);
         for effect in &mut effects {
             let by = effect.amount * dt.min(effect.left);
@@ -452,10 +498,11 @@ impl Machine {
         }
         let (over, going): (Vec<_>, Vec<_>) = effects.into_iter().partition(|e| e.left <= 0.0);
         self.player.effects = going;
+        self.update_scripts(dt);
         let mut told = Vec::new();
         for effect in over {
             match effect.act {
-                Act::Script(script) => _ = self.run_effect(script, &Event::ScriptEffectFinish, effect.slots),
+                Act::Script(script) => _ = self.run_effect(script, &Event::ScriptEffectFinish, effect.slots, 0.0),
                 Act::Lend if !told.contains(&effect.source) => {
                     told.push(effect.source);
                     self.effects.push(Effect::WornOff(effect.source));
@@ -465,7 +512,7 @@ impl Machine {
         }
         // « Énergie solaire » rend un point de vie par seconde, dehors et de jour.
         let mut regained = 0.0;
-        self.each_ability(|kind, dose| {
+        self.each_ability(|_, kind, dose| {
             if !kind.recovers && kind.value == HEALTH as i32 {
                 regained += if kind.harms { -dose.magnitude } else { dose.magnitude };
             }
@@ -473,47 +520,67 @@ impl Machine {
         if regained != 0.0 {
             self.change(HEALTH, regained * dt);
         }
+        self.tick_addictions();
         self.refresh_body();
     }
 
-    /// Les effets constants des aptitudes et des capacités du joueur, ceux dont les conditions
-    /// tiennent en ce moment.
-    fn each_ability(&mut self, mut found: impl FnMut(EffectKind, &Dose)) {
-        if self.player.perks.is_empty() && self.player.spells.is_empty() {
-            return;
+    /// Le bloc `ScriptEffectUpdate` de chaque effet en cours : la nausée du Fixer revient par lui.
+    fn update_scripts(&mut self, dt: f32) {
+        for index in 0..self.player.effects.len() {
+            let Some(effect) = self.player.effects.get_mut(index) else { break };
+            let Act::Script(script) = effect.act else { continue };
+            let (kind, slots) = (effect.kind, std::mem::take(&mut effect.slots));
+            let slots = self.run_effect(script, &Event::ScriptEffectUpdate, slots, dt);
+            // Le script a pu mettre fin à un effet, et décaler les autres.
+            if let Some(effect) = self.player.effects.get_mut(index).filter(|e| e.kind == kind) {
+                effect.slots = slots;
+            }
         }
+    }
+
+    /// Les effets constants des aptitudes, des capacités, des vêtements et des maux du joueur, ceux
+    /// dont les conditions tiennent en ce moment.
+    fn each_ability(&mut self, mut found: impl FnMut(u32, EffectKind, &Dose)) {
         let magic = self.body.magic.clone();
         let granted = self.player.perks.iter().flat_map(|(perk, &rank)| {
             let changes = magic.perks.get(perk).map_or(&[][..], |p| &p.changes[..]);
             changes.iter().filter_map(move |(at, _, change)| match change {
-                Change::Ability(spell) if at + 1 == rank => Some(*spell),
+                Change::Ability(spell) if at + 1 == rank => Some((*perk, *spell)),
                 _ => None,
             })
         });
-        let spells: Vec<u32> = granted.chain(self.player.spells.iter().copied()).collect();
-        for dose in spells.iter().filter_map(|spell| magic.spells.get(spell)).flatten() {
+        let worn = self.player.worn.iter().filter_map(|item| Some((*item, *magic.worn.get(item)?)));
+        let own = self.player.spells.iter().copied().chain(self.ailments()).chain(self.withdrawals()).map(|spell| (spell, spell));
+        let spells: Vec<(u32, u32)> = granted.chain(worn).chain(own).collect();
+        for (source, dose) in spells.iter().filter_map(|(from, spell)| Some((*from, magic.spells.get(spell)?)))
+            .flat_map(|(from, doses)| doses.iter().map(move |dose| (from, dose)))
+        {
             if let Some(&kind) = magic.kinds.get(&dose.kind)
                 && kind.archetype == 0
                 && self.qualifies(&dose.conditions)
             {
-                found(kind, dose);
+                found(source, kind, dose);
             }
         }
     }
 
     /// Recalcule ce qui s'ajoute à la fiche.
     pub(super) fn refresh_body(&mut self) {
-        let mut modifiers = Modifiers::default();
-        for effect in self.player.effects.iter().filter(|e| e.act == Act::Lend) {
-            modifiers.add(effect.value, effect.amount);
-        }
-        self.each_ability(|kind, dose| {
+        let lent = self.player.effects.iter().filter(|e| e.act == Act::Lend);
+        let mut felt: Vec<(u32, u32, f32)> = lent.map(|e| (e.source, e.value, e.amount)).collect();
+        self.each_ability(|source, kind, dose| {
             if kind.recovers && kind.value >= 0 {
-                modifiers.add(kind.value as u32, if kind.harms { -dose.magnitude } else { dose.magnitude });
+                felt.push((source, kind.value as u32, if kind.harms { -dose.magnitude } else { dose.magnitude }));
             }
         });
+        let mut modifiers = Modifiers::default();
+        for &(_, value, by) in &felt {
+            modifiers.add(value, by);
+        }
+        self.player.felt = felt;
         self.body.threshold = self.through_perks(point::THRESHOLD, 0.0, 0, 0) + modifiers.get(DAMAGE_THRESHOLD);
         self.body.modifiers = modifiers;
+        self.player.radiation_resistance = self.player_value(RADIATION_RESISTANCE);
     }
 
     pub fn modifiers(&self) -> &Modifiers {
@@ -551,6 +618,8 @@ impl Machine {
             24 => self.player.xp as f32,
             AP => self.action_points(),
             CRIT_CHANCE => self.critical_base(self.player_value(LUCK)) + self.modifiers().get(code),
+            RADIATION_RESISTANCE => 100.0 * (1.0 - self.player_resistance(code)),
+            PAINLESS => self.player.values.get(&code).copied().unwrap_or(0.0) + self.modifiers().get(code),
             _ => self.player.values.get(&code).copied().unwrap_or(0.0),
         }
     }
@@ -757,6 +826,13 @@ impl Machine {
         }
     }
 
+    fn forget_spell(&mut self, spell: u32) {
+        self.player.spells.retain(|&s| s != spell);
+        self.player.effects.retain(|e| e.source != spell);
+        self.player.addictions.remove(&spell);
+        self.refresh_body();
+    }
+
     pub(super) fn call_body(&mut self, func: Func, on: u32, values: &[Value], raw: &[Code]) -> Value {
         let form = |i: usize| values.get(i).copied().unwrap_or(Value::ZERO).form();
         let num = |i: usize| values.get(i).copied().unwrap_or(Value::ZERO).number();
@@ -791,7 +867,9 @@ impl Machine {
                     }
                 }
             }
-            // Les autres habitants n'ont ni aptitudes ni effets en cours.
+            // Le médecin soigne une dépendance par un résultat d'étape, qui ne nomme personne : c'est le
+            // joueur. Un habitant, lui, n'a ni aptitudes ni effets en cours.
+            Func::RemoveSpell if on != self.player_form && self.facts_of(on).is_none() => self.forget_spell(form(0)),
             _ if on != self.player_form => {}
             Func::SetLevel => {
                 self.combat.level = (num(0) as u32).max(1);
@@ -812,10 +890,7 @@ impl Machine {
                 }
             }
             Func::RemoveSpell => {
-                let spell = form(0);
-                self.player.spells.retain(|&s| s != spell);
-                self.player.effects.retain(|e| e.source != spell);
-                self.refresh_body();
+                self.forget_spell(form(0));
             }
             Func::CastImmediateOnSelf => self.cast_on_player(form(0)),
             Func::SetAV | Func::ForceAV | Func::ModAV | Func::RestoreAV | Func::DamageActorValue => {
@@ -951,7 +1026,7 @@ mod tests {
         magic.kinds.insert(2, kind(5, true));
         magic.kinds.insert(3, EffectKind { archetype: EffectKind::STIMPAK, ..kind(16, false) });
         let hardcore = Dose { conditions: vec![condition(586, 0, Compare::Equal, 1.0)], ..dose(1, 5.0, 6.0) };
-        let object = |food, medicine, doses| Consumable { food, medicine, sound: 0, doses };
+        let object = |food, medicine, doses| Consumable { food, medicine, doses, ..Default::default() };
         magic.consumables.insert(FOOD, object(true, false, vec![dose(1, 2.0, 10.0), dose(2, 1.0, 120.0)]));
         magic.consumables.insert(CHEM, object(false, false, vec![dose(2, 2.0, 240.0)]));
         magic.consumables.insert(STIMPAK, object(false, true, vec![hardcore, dose(3, 30.0, 0.0)]));

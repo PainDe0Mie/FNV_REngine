@@ -183,6 +183,21 @@ fn smart_animations_have_their_own_page_and_default() {
 }
 
 #[test]
+fn hardcore_belongs_to_the_game_in_progress() {
+    let row = Gameplay.rows().iter().position(|f| matches!(f, Field::Hardcore)).unwrap() as i32;
+    let mut state = Options { has_choices: true, ..Default::default() };
+    state.open(Gameplay);
+    state.input(Input::Move(row));
+    state.input(Input::Select);
+    assert_eq!(state.hardcore, None, "aucune partie en cours");
+    state.hardcore = Some(false);
+    state.input(Input::Select);
+    assert_eq!(state.hardcore, Some(true));
+    state.input(Input::Defaults);
+    assert_eq!(state.hardcore, Some(true), "les réglages par défaut n'y touchent pas");
+}
+
+#[test]
 fn gameplay_sets_dismemberment_independently_of_animation_quality() {
     use crate::game::display::Dismemberment::*;
     let mut state = Options { has_choices: true, ..Default::default() };

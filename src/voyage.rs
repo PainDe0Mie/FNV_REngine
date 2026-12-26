@@ -71,7 +71,7 @@ impl App {
             return Some(Hindrance::Airborne);
         }
         let weight: f32 = machine.player().inventory.iter()
-            .filter_map(|(form, &count)| Some(self.scene.contents.items.get(form)?.weight * count as f32))
+            .filter_map(|(form, &count)| Some(machine.player().weight_of(self.scene.contents.items.get(form)?) * count as f32))
             .sum();
         (weight > self.character.carry_weight).then_some(Hindrance::Loaded)
     }
@@ -89,7 +89,10 @@ impl App {
         if self.scene.here != 0 && self.scene.relief().is_none() {
             return say("sNoFastTravelCell", "Déplacement rapide impossible depuis ce lieu.");
         }
-        match self.hindrance()? {
+        let Some(hindrance) = self.hindrance() else {
+            return self.way_to(marker).and_then(|(_, hours)| self.deadly(hours, false));
+        };
+        match hindrance {
             Hindrance::Fighting => say("sNoFastTravelCombat", "Déplacement rapide impossible au combat !"),
             Hindrance::Hostile => {
                 say("sNoFastTravelHostileActorsNear", "Déplacement rapide impossible tant que des ennemis sont à proximité.")
@@ -97,6 +100,14 @@ impl App {
             Hindrance::Airborne => say("sNoFastTravelInAir", "Déplacement rapide impossible pendant un saut ou une chute."),
             Hindrance::Loaded => say("sNoFastTravelOverencumbered", "Déplacement rapide impossible en cas de surcharge."),
         }
+    }
+
+    /// En mode Hardcore, le jeu refuse ce qui ferait mourir de soif, de faim ou de fatigue. Le plugin n'a
+    /// pas de phrase pour cela : la nôtre suit celle de l'aide (« Si l'une de ces actions devait
+    /// entraîner votre mort, vous ne pourrez pas l'effectuer »).
+    fn deadly(&self, hours: f32, asleep: bool) -> Option<String> {
+        let deadly = self.scene.machine.would_perish(self.scene.sky.seconds_in(hours), asleep);
+        deadly.then(|| "Action impossible : vos besoins entraîneraient votre mort.".to_string())
     }
 
     /// Le joueur a choisi un lieu de la carte : on lui demande s'il part, ou on lui dit pourquoi il reste.
@@ -205,15 +216,22 @@ impl App {
                 None
             }
             Hit::Key('S') => Some(KeyCode::KeyS),
+            Hit::Mode(mode) => {
+                self.menu.point_row(mode);
+                self.audio.play_interface("uipipboyselect");
+                None
+            }
             Hit::Key('E') => Some(KeyCode::KeyE),
+            Hit::Key('A') => Some(KeyCode::KeyA),
+            Hit::Key('X') => Some(KeyCode::KeyX),
             Hit::Key(_) => Some(KeyCode::KeyR),
         }
     }
 
-    /// Part pour ce repère, avec ceux qui suivent.
-    pub(crate) fn travel_to(&mut self, marker: u32) {
-        let contents = self.scene.contents.clone();
-        let Some(marker) = contents.markers.iter().find(|m| m.form == marker) else { return };
+    /// Où l'on arrive en partant pour ce repère, et au bout de combien d'heures.
+    fn way_to(&self, marker: u32) -> Option<(Standing, f32)> {
+        let contents = &self.scene.contents;
+        let marker = contents.markers.iter().find(|m| m.form == marker)?;
         let place = if contents.interiors.contains_key(&marker.world) { marker.world } else { 0 };
         let at = self.scene.machine.whereabouts(marker.arrival).unwrap_or(Standing {
             place,
@@ -224,8 +242,13 @@ impl App {
             true => crate::hostiles::flat(self.player.feet, at.position),
             false => crate::hostiles::flat(self.outdoor_feet, at.position),
         };
-        let hours = self.scene.sky.hours_in(away / self.scene.movement.run.max(1.0));
-        println!("[Voyage] Vers {:08X}, {hours:.1} h.", marker.form);
+        Some((at, self.scene.sky.hours_in(away / self.scene.movement.run.max(1.0))))
+    }
+
+    /// Part pour ce repère, avec ceux qui suivent.
+    pub(crate) fn travel_to(&mut self, marker: u32) {
+        let Some((at, hours)) = self.way_to(marker) else { return };
+        println!("[Voyage] Vers {marker:08X}, {hours:.1} h.");
         if self.scene.here == at.place {
             self.company.set_out(self.retinue());
         }
@@ -261,6 +284,10 @@ impl App {
                 Some(("sNoWaitHostilActorsNear", "Impossible d'attendre avec des ennemis à proximité."))
             }
             (Some(Hindrance::Airborne), _) => Some(("sNoWaitInAir", "Impossible d'attendre en l'air.")),
+            _ if self.scene.machine.radiation_here() > 0.0 => Some(match asleep {
+                true => ("sNoSleepInRadiation", "Impossible de dormir en cas d'irradiation."),
+                false => ("sNoWaitInRadiation", "Impossible d'attendre en cas d'irradiation."),
+            }),
             _ if !asleep && self.air().is_some() => Some(("sNoWaitUnderWater", "Impossible d'attendre sous l'eau.")),
             _ if asleep && self.scene.machine.owner_of(bed).is_some() => {
                 Some(("sNoSleepInOwnedBed", "Impossible de dormir dans un lit appartenant à quelqu'un d'autre."))
@@ -279,6 +306,13 @@ impl App {
     }
 
     pub(crate) fn rest_key(&mut self, code: KeyCode) -> bool {
+        let starts = matches!(code, KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Space | KeyCode::KeyW);
+        let wish = self.menu.rest.as_ref().filter(|rest| starts && !rest.running()).map(|rest| (rest.hours, rest.asleep));
+        if let Some(refusal) = wish.and_then(|(hours, asleep)| self.deadly(hours as f32, asleep)) {
+            self.wake_up();
+            self.tell(refusal);
+            return true;
+        }
         let Some(rest) = self.menu.rest.as_mut() else { return false };
         match code {
             KeyCode::ArrowRight | KeyCode::ArrowUp | KeyCode::KeyD => rest.adjust(1),
@@ -346,6 +380,7 @@ impl App {
     pub(crate) fn slept(&mut self, hours: u32) {
         self.skip_hours(hours as f32);
         self.scene.machine.elapse(self.scene.sky.seconds_in(hours as f32));
+        self.scene.machine.sleep_off(hours as f32);
         self.scene.machine.rested();
         self.settle_body();
     }

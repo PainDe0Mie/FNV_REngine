@@ -18,9 +18,11 @@ pub mod stat {
     pub const RAD_X: u16 = 7;
     pub const RAD_AWAY: u16 = 8;
     pub const CHEMS: u16 = 9;
+    pub const ADDICTIONS: u16 = 10;
     pub const BOOKS: u16 = 15;
     pub const STIMPAK_HEALTH: u16 = 16;
     pub const FOOD_HEALTH: u16 = 18;
+    pub const WATER: u16 = 19;
     pub const DOCTOR_BAGS: u16 = 26;
     pub const CHALLENGES: u16 = 27;
     pub const CRIPPLED: u16 = 30;
@@ -126,7 +128,7 @@ impl Machine {
     pub(super) fn hand_out(&mut self) {
         for script in std::mem::take(&mut self.player.feats.due) {
             self.budget = self.ceiling;
-            self.run_effect(script, &Event::ScriptEffectStart, Vec::new());
+            self.run_effect(script, &Event::ScriptEffectStart, Vec::new(), 0.0);
         }
     }
 

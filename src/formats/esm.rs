@@ -41,6 +41,7 @@ pub mod laid;
 pub mod load_order;
 pub mod magic;
 pub mod map;
+pub mod radiation;
 pub mod radio;
 pub mod recipes;
 pub mod soundscape;
@@ -1574,7 +1575,23 @@ pub struct ActorValue {
     pub description: String,
     /// L'illustration du Vault Boy qui l'accompagne (`ICON`), relative à `textures\`.
     pub icon: String,
+    /// Son abréviation (`ANAM`) : « END ».
+    pub short: String,
 }
+
+/// L'identifiant d'éditeur de chaque caractéristique, dans l'ordre de leur numéro.
+const VALUE_NAMES: [&str; 77] = [
+    "aggression", "confidence", "energy", "responsibility", "mood", "strength", "perception", "endurance", "charisma",
+    "intelligence", "agility", "luck", "actionpoints", "carryweight", "critchance", "healrate", "health", "meleedamage",
+    "damageresist", "poisonresist", "radresist", "speedmultiplier", "fatigue", "karma", "xp", "perceptioncondition",
+    "endurancecondition", "leftattackcondition", "rightattackcondition", "leftmobilitycondition", "rightmobilitycondition",
+    "braincondition", "barter", "bigguns", "energyweapons", "explosives", "lockpick", "medicine", "meleeweapons", "repair",
+    "science", "smallguns", "sneak", "speech", "throwing", "unarmed", "inventoryweight", "paralysis", "invisibility",
+    "chameleon", "nighteye", "detectliferange", "fireresist", "waterbreathing", "radiationrads", "bloodymess",
+    "unarmeddamage", "assistance", "electricresist", "frostresist", "energyresist", "empresist", "variable01", "variable02",
+    "variable03", "variable04", "variable05", "variable06", "variable07", "variable08", "variable09", "variable10",
+    "ignorecrippledlimbs", "dehydration", "hunger", "sleepdeprevation", "damagethreshold",
+];
 
 /// Une aptitude ou un trait (`PERK`).
 ///
@@ -1866,6 +1883,8 @@ pub struct EsmContents {
     pub impacts: impact::Impacts,
     /// Drogues, nourriture, capacités et aptitudes, partagées avec la machine à scripts.
     pub magic: Arc<magic::Magic>,
+    /// Les sources de radiations posées dans le monde.
+    pub radiation: Arc<Vec<radiation::Marker>>,
     /// Les gestes et ce qui les fait jouer, partagés avec la scène.
     pub gestures: Arc<gestures::Gestures>,
     /// Les caméras du V.A.T.S. (`CAMS`, `CPTH`).
@@ -2225,6 +2244,12 @@ impl EsmContents {
         self.texts.get(&name.to_lowercase()).map(String::as_str).unwrap_or(default)
     }
 
+    /// Le nom et l'abréviation d'une caractéristique, par son numéro ; vides si elle n'en a pas.
+    pub fn value_label(&self, code: u32) -> (&str, &str) {
+        let value = VALUE_NAMES.get(code as usize).and_then(|name| self.actor_values.get(&format!("av{name}")));
+        value.map_or(("", ""), |v| (v.name.as_str(), v.short.as_str()))
+    }
+
     /// Nom complet d'une caractéristique (`AVIF`), ou `default`.
     pub fn actor_value<'a>(&'a self, editor_id: &str, default: &'a str) -> &'a str {
         self.actor_values
@@ -2523,6 +2548,7 @@ fn parse_sources(
     let mut stores = Stores::default();
     let mut renewal = renewal::Renewal::default();
     let mut magic = magic::Magic::default();
+    let mut irradiated = Vec::new();
     let mut gestures = gestures::Gestures::default();
     let mut cameras = cameras::Cameras::default();
     let mut image_effects = HashMap::new();
@@ -2875,6 +2901,7 @@ fn parse_sources(
                 if let Some(reference) =
                     parse_reference(body, form_id, worldspace, cell_coords, cell_form, flags)
                 {
+                    irradiated.extend(radiation::Marker::read(body, &reference));
                     if let Some(laid) = laid::Laid::parse(body, &reference).filter(|_| sig != b"REFR") {
                         out.laid.insert(form_id, laid);
                     }
@@ -3256,8 +3283,9 @@ fn parse_sources(
                     let name = string_subrecord(body, b"FULL").unwrap_or_default();
                     let description = string_subrecord(body, b"DESC").unwrap_or_default();
                     let icon = string_subrecord(body, b"ICON").unwrap_or_default();
-                    if !name.is_empty() {
-                        out.actor_values.insert(editor_id.to_lowercase(), ActorValue { name, description, icon });
+                    let short = string_subrecord(body, b"ANAM").unwrap_or_default().trim().to_string();
+                    if !name.is_empty() || !short.is_empty() {
+                        out.actor_values.insert(editor_id.to_lowercase(), ActorValue { name, description, icon, short });
                     }
                 }
             }
@@ -3485,6 +3513,7 @@ fn parse_sources(
     out.stores = Arc::new(stores);
     out.renewal = Arc::new(renewal);
     out.magic = Arc::new(magic);
+    out.radiation = Arc::new(irradiated);
     gestures.settle();
     out.gestures = Arc::new(gestures);
     cameras.settle();

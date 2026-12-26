@@ -186,6 +186,7 @@ impl Machine {
     pub(super) fn under_effect(&self, who: u32, kind: Option<u32>, source: Option<u32>) -> bool {
         who == self.player_form
             && (source.is_some_and(|s| self.player.spells.contains(&s))
+                || self.suffers(kind, source)
                 || self.player.effects.iter().any(|e| e.is_from(kind, source)))
     }
 

@@ -118,6 +118,7 @@ mod sparring;
 mod stealth;
 mod strays;
 mod street;
+mod survival;
 mod swim;
 mod vfs;
 
@@ -1697,6 +1698,8 @@ struct App {
     /// Accroupi, repéré, cherché.
     stealth: stealth::Stealth,
     swim: swim::Swim,
+    /// Ce qu'il reste au dernier grésillement du compteur de radiations.
+    crackle: f32,
     /// L'arme à l'œil.
     sights: sights::Sights,
     brawl: brawl::Brawl,
@@ -1817,6 +1820,7 @@ impl App {
             hostiles: hostiles::Hostiles::default(),
             stealth: Default::default(),
             swim: Default::default(),
+            crackle: 0.0,
             sights: Default::default(),
             brawl: Default::default(),
             strolling: false,
@@ -2013,7 +2017,7 @@ impl App {
             verb: target.verb.clone(),
             name: target.name.clone(),
             count: target.count,
-            stats: self.scene.contents.items.get(&target.item).map(|item| (item.weight, item.value)),
+            stats: self.scene.contents.items.get(&target.item).map(|item| (self.scene.machine.player().weight_of(item), item.value)),
             crime: target.crime,
         });
         // Un message reste trois secondes, puis s'efface en une.
@@ -2052,6 +2056,8 @@ impl App {
             xp: self.hud_events.xp(),
             stealth: self.stealth_label(),
             air: self.air(),
+            geiger: self.scene.machine.geiger(),
+            hardships: self.scene.machine.hardships(),
             scope: self.scope_in_view(),
             weapon_condition: drawn.then(|| self.scene.machine.condition(self.scene.machine.player().weapon).unwrap_or(1.0)),
             prompt,
@@ -2117,6 +2123,7 @@ impl App {
         let Some(renderer) = self.renderer.as_mut() else { return };
         // Un pilote peut refuser FSR 3 à la première image, après la création du menu.
         if self.menu.options.active() {
+            self.menu.options.hardcore = self.world_loaded.then(|| self.scene.machine.player().hardcore);
             self.menu.options.no_fsr3 = !renderer.fsr3_available();
         }
         // La partie reste en pause pendant la consultation. On ne reprojette les lieux
@@ -2609,6 +2616,19 @@ impl App {
                     Ok(()) => self.apply_script_effects(),
                     Err(message) => self.console.print(message),
                 }
+            }
+            Cmd::Hardcore(on) => {
+                self.scene.machine.set_hardcore(on);
+                self.apply_script_effects();
+                self.console.print(format!("Mode Hardcore {}.", if on { "activé" } else { "désactivé" }));
+            }
+            Cmd::Membre(code @ (54 | 73..=75), value) => {
+                let machine = &mut self.scene.machine;
+                if let Some(n) = value {
+                    machine.set_actor_value(code, n);
+                }
+                let now = machine.player().values.get(&code).copied().unwrap_or(0.0);
+                self.console.print(format!("{} : {now:.0} sur 1000.", self.game_data.value_label(code).0));
             }
             Cmd::Membre(code, value) => {
                 let machine = &mut self.scene.machine;
@@ -3232,6 +3252,9 @@ impl App {
             return;
         };
         println!("[Jeu] E : « {} » (0x{:08X}).", target.prompt, target.form);
+        if self.drink_from(target.form) {
+            return;
+        }
         self.hand_out(&target);
         let player = 0x14;
 
@@ -3774,6 +3797,9 @@ impl App {
         });
         self.aimed = found;
         self.aim_resident(eye, forward);
+        if self.aimed.is_none() {
+            self.aimed = self.aim_water(eye, forward);
+        }
         // Cloué au lit ou privé de ses commandes, le joueur ne peut rien activer : le jeu
         // n'affiche alors aucune invite.
         if !self.in_control() {
@@ -4647,6 +4673,7 @@ impl App {
             self.tick_gore(dt);
             self.tick_stealth(dt);
             self.tick_swim(dt);
+            self.tick_geiger(dt);
             self.tick_flinches(dt);
             self.tick_hostiles(dt);
             self.tick_doormen(dt);

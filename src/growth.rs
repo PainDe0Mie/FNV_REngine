@@ -14,6 +14,7 @@ use crate::game::chargen::printf;
 use crate::game::character::{SKILLS, SPECIAL};
 use crate::game::levelup::{self, Gauge, Kind, LevelUp, LevelView, LineView, PERK_EVERY, Pick, Step};
 use crate::game::menu::Screen;
+use crate::game::pipboy::status;
 use crate::game::script::{Taken, actor_value_code};
 
 /// Le numéro d'une compétence de [`SKILLS`], celui que les scripts et les conditions emploient.
@@ -92,15 +93,18 @@ impl App {
         true
     }
 
-    /// Sur la page « État », le XML donne S au stimpak et E à la trousse de médecin.
+    /// Sur la page « État », le XML donne S au stimpak et E à la trousse de médecin, puis A au RadAway et
+    /// X au Rad-X sur celle des radiations.
     pub(crate) fn pipboy_body_key(&mut self, code: KeyCode) -> bool {
         let view = self.menu.pipboy_view();
         if self.menu.screen != Screen::Pipboy || (view.tab, view.sub) != (0, 0) {
             return false;
         }
-        let key = match code {
-            KeyCode::KeyS => "stimpak",
-            KeyCode::KeyE => "nvdoctorbag",
+        let key = match (view.row, code) {
+            (status::CONDITION, KeyCode::KeyS) => "stimpak",
+            (status::CONDITION, KeyCode::KeyE) => "nvdoctorbag",
+            (status::RADIATION, KeyCode::KeyA) => "radaway",
+            (status::RADIATION, KeyCode::KeyX) => "radx",
             _ => return false,
         };
         match self.scene.contents.forms_by_name.get(key).copied() {

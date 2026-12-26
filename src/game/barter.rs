@@ -116,6 +116,11 @@ impl Barter {
         }
     }
 
+    /// Corrige les poids affichés : les munitions ne pèsent qu'en mode Hardcore.
+    pub fn weigh(&mut self, weight: impl Fn(u32) -> f32) {
+        self.sides.iter_mut().flatten().for_each(|entry| entry.line.weight = weight(entry.line.form));
+    }
+
     /// Relit les deux colonnes. `money` désigne les capsules, qui ne sont pas une marchandise.
     ///
     /// `state` donne l'état d'un objet selon le côté d'où il vient : usé, il vaut moins.

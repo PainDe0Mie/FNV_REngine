@@ -115,6 +115,16 @@ les quêtes (`ShowMap`) ou à proximité (rayon `XRDS`, à défaut une demi-cell
 `.reng` conservent les découvertes. Une ancienne partie ou un import `.fos` commence avec
 les lieux visibles du plugin. Pas encore de voyage rapide ni de gain d'XP à la découverte.
 
+## Survie
+
+Dans **Stats → État**, **↑/↓** ou les boutons passent d'une page à l'autre : membres, radiations,
+effets en cours, puis soif, faim et sommeil en mode Hardcore. **A** prend un RadAway et **X** un Rad-X
+depuis la page des radiations. **E** devant une rivière ou un lac fait boire.
+
+Le mode Hardcore se choisit à la sortie de la maison de Doc, ou à tout moment dans
+**Options → Jouabilité** pendant une partie. À la console : `sethardcore 1`, et
+`setav Dehydration 400` (aussi `Hunger`, `SleepDeprevation`, `RadiationRads`) pour essayer un palier.
+
 ## Armes
 
 Une arme s'équipe depuis l'onglet **Objets** du Pip-Boy avec **Entrée**. Le **clic gauche**

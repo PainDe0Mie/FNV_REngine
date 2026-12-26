@@ -356,7 +356,7 @@ impl Machine {
                 self.assault(target);
             }
         }
-        if damage >= hp && self.is_teammate(target) {
+        if damage >= hp && self.is_teammate(target) && !self.player.hardcore {
             self.combat_log(format!("{target:08X}, compagnon du joueur, est à terre."));
             self.fell(target);
         } else if damage >= hp {

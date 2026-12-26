@@ -229,6 +229,7 @@ pub enum Func {
     SetTagSkills,
     ShowTraitMenu,
     SetHardcore,
+    IsHardcore,
 
     // --- Le crime, la propriété et les factions. ---
     AddReputationExact,
@@ -584,6 +585,8 @@ const TABLE: &[(&str, Func, Support)] = &[
     ("settagskills", Func::SetTagSkills, Support::Kept),
     ("showtraitmenu", Func::ShowTraitMenu, Support::Kept),
     ("sethardcore", Func::SetHardcore, Support::Kept),
+    ("ishardcore", Func::IsHardcore, Support::Kept),
+    ("gethardcore", Func::IsHardcore, Support::Kept),
     ("isweaponout", Func::IsWeaponOut, Support::Kept),
     ("getweaponanimtype", Func::GetWeaponAnimType, Support::Kept),
     ("getequipped", Func::GetEquipped, Support::Kept),

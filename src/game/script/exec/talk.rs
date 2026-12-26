@@ -322,6 +322,10 @@ pub fn actor_value_code(name: &str) -> Option<u32> {
         "speech" => 43,
         "survival" | "throwing" => 44,
         "unarmed" => 45,
+        "ignorecrippledlimbs" => 72,
+        "dehydration" => 73,
+        "hunger" => 74,
+        "sleepdeprevation" => 75,
         "perceptioncondition" => 25,
         "endurancecondition" => 26,
         "leftattackcondition" => 27,
@@ -868,8 +872,8 @@ impl Machine {
                 true => self.permanent(a),
                 false => 5.0,
             },
-            // IsHardcore : le mode n'existe pas encore.
-            586 => 0.0,
+            // IsHardcore.
+            586 => of(self.player.hardcore),
             // IsInInterior.
             300 => of(self.is_indoors(who)),
             // GetInWorldspace, GetHasNote.
@@ -1094,7 +1098,8 @@ impl Machine {
             Func::ShowLoveTesterMenu => self.effects.push(Effect::Open(Menu::Special)),
             Func::SetTagSkills => self.effects.push(Effect::Open(Menu::TagSkills)),
             Func::ShowTraitMenu => self.effects.push(Effect::Open(Menu::Traits)),
-            // Le mode Hardcore n'existe pas encore : la réponse est entendue, sans effet.
+            Func::SetHardcore => self.set_hardcore(values.first().is_some_and(|v| v.number() != 0.0)),
+            Func::IsHardcore => return Value::of(self.player.hardcore),
             _ => {}
         }
         Value::ZERO

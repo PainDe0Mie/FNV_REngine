@@ -12,7 +12,7 @@
 use std::collections::HashMap;
 
 use super::dialogue::{parse_condition, Condition};
-use super::{f32_at, i32_at, subrecord, subrecords, u32_at};
+use super::{f32_at, i32_at, subrecord, subrecords, u32_at, u32_subrecord};
 
 /// Un effet de base (`MGEF`). `DATA` fait 72 octets.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -34,6 +34,7 @@ impl EffectKind {
     pub const SCRIPT: u32 = 1;
     pub const STIMPAK: u32 = 34;
     pub const RESTORE_LIMBS: u32 = 35;
+
 
     fn parse(body: &[u8]) -> Self {
         let Some(data) = subrecord(body, b"DATA").filter(|d| d.len() >= 72) else { return Self::default() };
@@ -89,6 +90,9 @@ pub struct Consumable {
     pub food: bool,
     /// Bit 2 : un remède, que la Médecine rend plus efficace.
     pub medicine: bool,
+    /// La capacité du manque qu'elle peut laisser (`ENIT`+8), ou 0, et la chance que ça arrive (`ENIT`+12).
+    pub withdrawal: u32,
+    pub addiction: f32,
     /// Le bruit de la prise (`ENIT`+16), ou 0.
     pub sound: u32,
     pub doses: Vec<Dose>,
@@ -193,8 +197,12 @@ impl PerkRules {
 pub struct Magic {
     pub kinds: HashMap<u32, EffectKind>,
     pub consumables: HashMap<u32, Consumable>,
-    /// Les effets de chaque capacité (`SPEL`).
+    /// Les effets de chaque capacité (`SPEL`) et de chaque enchantement (`ENCH`).
     pub spells: HashMap<u32, Vec<Dose>>,
+    /// L'enchantement que porte chaque vêtement (`ARMO.EITM`) : la combinaison anti-radiations.
+    pub worn: HashMap<u32, u32>,
+    /// La capacité que chaque eau exerce sur qui la boit (`WATR.XNAM`).
+    pub waters: HashMap<u32, u32>,
     pub perks: HashMap<u32, PerkRules>,
     /// Les livres de compétence, et la caractéristique que chacun relève. `BOOK.DATA`+1 compte les
     /// compétences à partir de zéro, dans l'ordre des caractéristiques 32 et suivantes ; 255 pour un
@@ -214,7 +222,16 @@ impl Magic {
         match sig {
             b"MGEF" => _ = self.kinds.insert(form, EffectKind::parse(body)),
             b"EFSH" => self.auras.extend(super::auras::Aura::parse(body).map(|aura| (form, aura))),
-            b"SPEL" => _ = self.spells.insert(form, doses(body)),
+            b"SPEL" | b"ENCH" => _ = self.spells.insert(form, doses(body)),
+            b"ARMO" => match u32_subrecord(body, b"EITM") {
+                Some(enchantment) if enchantment != 0 => _ = self.worn.insert(form, enchantment),
+                _ => _ = self.worn.remove(&form),
+            },
+            b"WATR" => {
+                if let Some(drunk) = u32_subrecord(body, b"XNAM").filter(|&spell| spell != 0) {
+                    self.waters.insert(form, drunk);
+                }
+            }
             b"PERK" => _ = self.perks.insert(form, PerkRules::parse(body)),
             b"ALCH" => {
                 let enit = subrecord(body, b"ENIT").unwrap_or_default();
@@ -222,6 +239,8 @@ impl Magic {
                 let consumable = Consumable {
                     food: flags & 2 != 0,
                     medicine: flags & 4 != 0,
+                    withdrawal: if enit.len() >= 16 { u32_at(enit, 8) } else { 0 },
+                    addiction: if enit.len() >= 16 { f32_at(enit, 12) } else { 0.0 },
                     sound: if enit.len() >= 20 { u32_at(enit, 16) } else { 0 },
                     doses: doses(body),
                 };

@@ -64,7 +64,9 @@ pub enum Cmd {
     Montrer(u32, bool),
     /// Fixer une compétence, par un morceau de son nom interne.
     Competence(usize, u8),
-    /// Lire ou régler l'état d'un membre du joueur, comme dans un script.
+    /// `sethardcore 0` ou `1`.
+    Hardcore(bool),
+    /// Lire ou régler l'état d'un membre du joueur, ses radiations ou un besoin, comme dans un script.
     Membre(u32, Option<f32>),
     /// Tenir une touche enfoncée un moment, comme au clavier.
     Touche(winit::keyboard::KeyCode, f32),
@@ -301,10 +303,12 @@ pub fn parse(line: &str) -> Result<Cmd, String> {
             Ok(Cmd::Demembrer(form, kind, args.len() > 2))
         }
 
+        "sethardcore" => Ok(Cmd::Hardcore(number(0, "0 ou 1")? != 0.0)),
+
         "setav" | "getav" => {
             let wanted = args.first().ok_or("getav <membre> ou setav <membre ou compétence> <valeur>.")?;
             let read = verb.eq_ignore_ascii_case("getav");
-            if let Some(code @ 25..=31) = super::script::actor_value_code(wanted) {
+            if let Some(code @ (25..=31 | 54 | 73..=75)) = super::script::actor_value_code(wanted) {
                 if read {
                     return Ok(Cmd::Membre(code, None));
                 }
@@ -312,7 +316,7 @@ pub fn parse(line: &str) -> Result<Cmd, String> {
                 if !value.is_finite() {
                     return Err("La santé d'un membre doit être un nombre fini.".into());
                 }
-                return Ok(Cmd::Membre(code, Some(value.clamp(0., 100.))));
+                return Ok(Cmd::Membre(code, Some(value.clamp(0., if code > 31 { 1000. } else { 100. }))));
             }
             if read {
                 return Err("getav <membre>, par exemple getav LeftMobilityCondition.".into());
@@ -1167,6 +1171,8 @@ mod tests {
         assert_eq!(parse("player.getav BrainCondition"), Ok(Cmd::Membre(31, None)));
         assert_eq!(parse("SetAV RightAttackCondition 53,5"), Ok(Cmd::Membre(28, Some(53.5))));
         assert_eq!(parse("setav leftmobilitycondition -5"), Ok(Cmd::Membre(29, Some(0.))));
+        assert_eq!(parse("player.setav Dehydration 1500"), Ok(Cmd::Membre(73, Some(1000.))));
+        assert_eq!(parse("sethardcore 1"), Ok(Cmd::Hardcore(true)));
         assert!(parse("setav PerceptionCondition NaN").is_err());
         assert!(matches!(parse("setav lockpick 50"), Ok(Cmd::Competence(_, 50))));
     }

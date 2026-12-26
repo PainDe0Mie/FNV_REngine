@@ -21,6 +21,7 @@ use super::tile::{Placement, TileId, Tiles, Value};
 use crate::render::ui::Rect;
 
 pub mod maps;
+pub mod status;
 pub mod tape;
 
 /// FormID des capsules (`Caps001`), si le plugin ne les nomme pas.
@@ -121,7 +122,7 @@ impl Carried<'_> {
         self.player
             .inventory
             .iter()
-            .filter_map(|(form, &count)| Some(self.contents.items.get(form)?.weight * count as f32))
+            .filter_map(|(form, &count)| Some(self.player.weight_of(self.contents.items.get(form)?) * count as f32))
             // Un sac vide pesait « -0 ».
             .fold(0.0, |total, weight| total + weight)
     }
@@ -144,7 +145,7 @@ impl Carried<'_> {
                     form,
                     name: self.name(form),
                     count,
-                    weight: item.map_or(0.0, |i| i.weight),
+                    weight: item.map_or(0.0, |i| self.player.weight_of(i)),
                     value: item.map_or(0, |i| i.value),
                     condition: None,
                 }.in_state(self.condition(form)))
@@ -385,6 +386,8 @@ pub enum Hit {
     Place(usize),
     /// Un bouton de « Stats », par la touche qu'il affiche.
     Key(char),
+    /// Une sous-page de la page « État ».
+    Mode(usize),
 }
 
 /// Les pages de « Stats », dans l'ordre de la barre du bas : état, S.P.E.C.I.A.L., compétences,
@@ -522,7 +525,8 @@ impl PipboyScreens {
                     let tab = STATS_TABS.iter().position(|name| named(name)).map(Hit::Sub);
                     let button = || STATS_BUTTONS.iter().find(|(name, _)| named(name)).map(|&(_, key)| Hit::Key(key));
                     let lists = [&page.special, &page.skills, &page.perks, &page.general, &page.reputations];
-                    tab.or_else(button).or_else(|| lists.iter().find_map(|list| row(list.as_ref(), tile)))
+                    let mode = || status::MODES.iter().position(|name| named(name)).map(Hit::Mode);
+                    tab.or_else(button).or_else(mode).or_else(|| lists.iter().find_map(|list| row(list.as_ref(), tile)))
                 }
                 1 => {
                     let page = self.items.as_ref()?;
@@ -770,8 +774,13 @@ fn show(tiles: &mut Tiles, root: TileId, name: &str, visible: bool) {
 /// Les rubriques de « Stats », en bas de l'écran, et ses boutons avec la touche qu'ils portent.
 const STATS_TABS: [&str; STATS_PAGES] =
     ["stats_tailline_status", "stats_tailline_special", "stats_tailline_skills", "stats_tailline_perks", "stats_tailline_general"];
-const STATS_BUTTONS: [(&str, char); 3] =
-    [("stats_stimpak_button", 'S'), ("stats_drbag_button", 'E'), ("stats_genrep_button", 'R')];
+const STATS_BUTTONS: [(&str, char); 5] = [
+    ("stats_stimpak_button", 'S'),
+    ("stats_drbag_button", 'E'),
+    ("stats_radaway_button", 'A'),
+    ("stats_radx_button", 'X'),
+    ("stats_genrep_button", 'R'),
+];
 
 /// « Stats » (`stats_menu.xml`).
 struct StatsPage {
@@ -783,6 +792,7 @@ struct StatsPage {
     reputations: Option<List>,
     icon: Option<TileId>,
     description: Option<TileId>,
+    status: Option<status::Status>,
     body_ready: bool,
 }
 
@@ -800,9 +810,9 @@ const BODY: [(&str, &str); 7] = [
 impl StatsPage {
     fn build(tiles: &mut Tiles) -> Option<Self> {
         let root = tiles.load_menu("stats_menu.xml")?;
-        // Le modèle montre le libellé PC seul. Dans le jeu français, les deux
+        // Le modèle montre le libellé PC seul. Dans le jeu français, les
         // raccourcis des soins ne fournissent que la parenthèse fermante.
-        for button in ["stats_stimpak_button", "stats_drbag_button"] {
+        for button in ["stats_stimpak_button", "stats_drbag_button", "stats_radaway_button", "stats_radx_button"] {
             if let Some(tile) = tiles.find(root, button)
                 && let crate::game::tile::Value::Str(label) = tiles.get(tile, "_PCButtonText")
                 && label.ends_with(')') && !label.contains('(')
@@ -826,6 +836,7 @@ impl StatsPage {
                 tiles.find(root, "stats_icon")
             },
             description: tiles.find(root, "stats_description"),
+            status: status::Status::build(tiles, root),
             body_ready: false,
         })
     }
@@ -841,11 +852,13 @@ impl StatsPage {
     ) -> usize {
         let root = self.root;
         let page = view.sub.min(STATS_PAGES - 1);
-        // Les deux soins de la page « État », avec le nombre qu'on en porte : le jeu les écrit
+        // Les soins de la page « État », avec le nombre qu'on en porte : le jeu les écrit
         // ainsi sur leurs boutons, « Stimpak (3) ».
         for (button, editor_id, fallback) in [
             ("stats_stimpak_button", "stimpak", "Stimpak"),
             ("stats_drbag_button", "nvdoctorbag", "Trousse de médecin"),
+            ("stats_radaway_button", "radaway", "RadAway"),
+            ("stats_radx_button", "radx", "Rad-X"),
         ] {
             let Some(tile) = tiles.find(root, button) else { continue };
             let count = carried.map_or(0, |c| c.count(editor_id));
@@ -895,6 +908,7 @@ impl StatsPage {
         let mut described: Option<(String, String)> = None;
         let mut rows = 0;
         match page {
+            0 => rows = self.status.as_mut().map_or(0, |status| status.update(tiles, view.row, esm, carried)),
             1 => {
                 let lines: Vec<Row> = SPECIAL
                     .iter()
@@ -1505,6 +1519,87 @@ mod tests {
             }
         }
         assert_eq!(machine.player_vitals(), Some(100.));
+    }
+
+    /// Les sous-pages de la page « État », sur les menus du jeu.
+    #[test]
+    #[ignore = "nécessite le plugin et les menus de Fallout New Vegas"]
+    fn installed_status_pages() {
+        use crate::{formats::esm, game::{script::{Frame, Machine}, tile::Library}, vfs};
+        let vfs = std::sync::Arc::new(vfs::VirtualFileSystem::mount(vfs::installed_data()).unwrap());
+        let esm = esm::load(&vfs.data_path().join(crate::DEFAULT_ESM)).unwrap();
+        let settings = crate::render::world::game_settings(&vfs);
+        let mut tiles = Tiles::new(Library::load(vfs, &settings, esm.texts.clone()));
+        let mut page = StatsPage::build(&mut tiles).unwrap();
+        let character = Character::new(&esm);
+        let quests = HashMap::new();
+        let mut machine = Machine::load(&esm);
+        machine.sync_health(1, 100., 100.);
+        machine.set_actor_value(54, 450.);
+        machine.set_actor_value(7, 6.);
+        for (item, count) in [("radaway", 2), ("buffout", 1)] {
+            machine.give(esm.forms_by_name[item], count);
+        }
+        machine.consume(esm.forms_by_name["buffout"]);
+        machine.tick(Frame { delta: 0.1, ..Default::default() });
+        let mut show = |row, machine: &Machine| {
+            let carried = Carried { contents: &esm, player: machine.player(), quests: &quests, followed: None };
+            let view = View { tab: 0, sub: 0, row };
+            let modes = if machine.player().hardcore { 6 } else { 3 };
+            assert_eq!(page.update(&mut tiles, view, &esm, &character, Some(&carried), false), modes);
+            let root = page.root;
+            let find = |name: &str| tiles.find(root, name).unwrap_or_else(|| panic!("{name}"));
+            let bracket = find("stats_rad_effects_bracket");
+            let losses: Vec<_> = tiles.children(bracket).iter()
+                .map(|&tile| (tiles.get(tile, "string").text(), tiles.get(tile, "user1").text(), tiles.num(tile, "x"))).collect();
+            let shown = |name: &str| tiles.get(find(name), "visible").truthy();
+            let text = |name: &str| tiles.get(find(name), "string").text();
+            (
+                losses,
+                shown("stats_radiation_container"),
+                shown("stats_rad_effects_bracket"),
+                [text("stats_player_rads"), text("stats_rad_resist_level"), text("stats_radaway_button")],
+                page.status.as_ref().unwrap().rows(),
+            )
+        };
+        let (losses, on, bracket, texts, _) = show(status::RADIATION, &machine);
+        assert!(on && bracket);
+        let named: Vec<_> = losses.iter().map(|(by, value, _)| (by.as_str(), value.as_str())).collect();
+        assert_eq!(named, [("-2", "END"), ("-1", "AGL")]);
+        assert!(losses[0].2 > 0. && losses[1].2 > losses[0].2, "{losses:?}");
+        assert_eq!(texts, ["450", "10%", "RadAway (2)"]);
+
+        let (.., effects) = show(2, &machine);
+        assert!(effects.iter().any(|(name, text)| name == "Buffout" && text.contains("FOR +2")), "{effects:?}");
+        assert!(effects.iter().any(|(name, text)| name.contains("par rad.") && text.contains("END -2")), "{effects:?}");
+        machine.set_actor_value(54, 10.);
+        let (losses, _, bracket, ..) = show(status::RADIATION, &machine);
+        assert!(losses.is_empty() && !bracket);
+        assert!(!show(status::CONDITION, &machine).1);
+
+        machine.set_hardcore(true);
+        machine.set_actor_value(73, 640.);
+        machine.tick(Frame { delta: 0.1, ..Default::default() });
+        show(2, &machine);
+        show(3, &machine);
+        let root = page.root;
+        let find = |name: &str| tiles.find(root, name).unwrap_or_else(|| panic!("{name}"));
+        let (list, meter) = (find("stats_effects_container"), find("stats_h20_meter"));
+        assert!(tiles.num(list, "height") > 0. && !tiles.get(find("stats_no_effects"), "visible").truthy());
+        let rows = &page.status.as_ref().unwrap().effects.as_ref().unwrap().items;
+        assert!(rows.len() > 1 && tiles.num(rows[0], "y") == 0., "la première ligne est en haut");
+        for &row in rows {
+            let [name, effects] = ["stats_effect_name", "stats_effect_string"].map(|name| tiles.find(row, name).unwrap());
+            assert!(tiles.num(name, "width") < tiles.num(effects, "x"));
+        }
+        assert_eq!(tiles.num(meter, "x") + tiles.num(meter, "width"), tiles.num(find("stats_status_container"), "width"));
+        assert!(tiles.num(meter, "width") > tiles.num(meter, "_full_pos"), "le dernier trait est dans le cadre");
+        assert!(tiles.get(find("stats_dehydration_container"), "visible").truthy());
+        assert!(tiles.get(find("stats_slp_button"), "visible").truthy());
+        assert_eq!(tiles.get(find("stats_player_h20"), "string").text(), "640");
+        let bracket = find("stats_h20_effects_bracket");
+        let losses: Vec<_> = tiles.children(bracket).iter().map(|&t| tiles.get(t, "string").text()).collect();
+        assert!(tiles.get(bracket, "visible").truthy() && losses == ["-3", "-2", "-1"], "{losses:?}");
     }
 
     #[test]

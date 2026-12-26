@@ -32,9 +32,10 @@ mod parse;
 
 // Seulement ce que le jeu consomme aujourd'hui : les états de quête et du joueur sont là parce que
 // le Pip-Boy les affiche.
-pub use exec::{Activation, Change, Crime, Cry, Effect, Frame, Limp, Machine, MachineSave, Menu, Modifiers, PlayerState, Pocket, QuestState, Situation, Swing, Taken, Wounds, actor_value_code, alignment, point, standing_in, standing_title, xp_for};
+pub use exec::{Activation, Change, Crime, Cry, Effect, Frame, Geiger, ailment, Limp, Machine, MachineSave, Menu, Modifiers, PlayerState, Pocket, QuestState, Situation, Swing, Taken, Wounds, actor_value_code, alignment, point, standing_in, standing_title, xp_for};
 pub use exec::feats::stat;
 pub use exec::gambling;
+pub use exec::felt;
 pub use exec::{mended, protection, vigour, worth};
 pub use parse::{parse_fragment, parse_script};
 #[cfg(test)]

@@ -64,6 +64,9 @@ impl App {
             && self.renderer.as_ref().and_then(|r| r.water_height_at(feet[0], feet[1])).is_some_and(|level| mouth < level);
 
         let swimming = afoot && self.player.swimming;
+        let bath = self.renderer.as_ref().and_then(|r| r.water_at(feet[0], feet[1]))
+            .filter(|&(level, _)| afoot && feet[2] < level);
+        self.scene.machine.bathe(bath.map(|(_, water)| (water, swimming)));
         if swimming != self.swim.swimming {
             self.swim.swimming = swimming;
             if swimming {

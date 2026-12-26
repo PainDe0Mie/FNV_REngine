@@ -130,10 +130,27 @@ impl Stage {
         machine.show(renderer, vfs, &pose, &shown, self.eye, 0.0);
     }
 
+    /// La direction, dans le repère de la table, que vise ce point de l'écran.
+    pub fn ray(&self, renderer: &Renderer, lens: &Lens, cursor: [f32; 2]) -> Vec3 {
+        let (width, height) = (renderer.size.width.max(1) as f32, renderer.size.height.max(1) as f32);
+        let tall = (lens.field(width / height).to_radians() / 2.0).tan();
+        let across = (cursor[0] / width * 2.0 - 1.0) * tall * width / height;
+        let above = (1.0 - cursor[1] / height * 2.0) * tall;
+        std::array::from_fn(|i| lens.forward[i] + lens.right[i] * across + lens.up[i] * above)
+    }
+
     pub fn leave(&self, renderer: &mut Renderer) {
         let (position, yaw, pitch, field) = self.saved;
         renderer.set_field_of_view(field);
         renderer.set_camera_pose(position, yaw, pitch);
+    }
+}
+
+/// Tourne un nœud sur son propre axe vertical.
+pub(crate) fn turn(node: &mut NifTransform, angle: f32) {
+    let (sin, cos) = angle.sin_cos();
+    for row in &mut node.rotation {
+        (row[0], row[1]) = (row[0] * cos + row[1] * sin, row[1] * cos - row[0] * sin);
     }
 }
 

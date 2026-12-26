@@ -193,7 +193,7 @@ impl Blackjack {
     /// Ce que le joueur a sur la table.
     pub fn staked(&self) -> i32 {
         match self.phase {
-            Phase::Betting => self.stake.value,
+            Phase::Betting | Phase::Clearing => self.stake.value,
             _ => self.hands.iter().map(|hand| hand.bet).sum(),
         }
     }

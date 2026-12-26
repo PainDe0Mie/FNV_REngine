@@ -10,6 +10,8 @@ use winit::keyboard::KeyCode;
 use crate::App;
 use crate::formats::esm::casino::Casino;
 use crate::game::casino::blackjack::Blackjack;
+use crate::game::casino::roulette::{Roulette, told as roulette_number};
+use crate::game::casino::slots::Slots;
 use crate::game::casino::{Bank, Dice, Key, Rules, Stake, View, panel};
 use crate::game::character::Special;
 use crate::game::script::Machine as Scripts;
@@ -18,6 +20,8 @@ use crate::render::Renderer;
 use crate::vfs::VirtualFileSystem;
 
 mod blackjack;
+mod roulette;
+mod slots;
 mod stage;
 
 use stage::Stage;
@@ -50,18 +54,24 @@ impl Bank for Till<'_> {
 /// La partie et ce qui la montre.
 enum Play {
     Blackjack(Blackjack),
+    Slots(Slots),
+    Roulette(Roulette),
 }
 
 impl Play {
     fn rules(&mut self) -> &mut dyn Rules {
         match self {
             Play::Blackjack(game) => game,
+            Play::Slots(game) => game,
+            Play::Roulette(game) => game,
         }
     }
 
     fn view(&self, chips: i32, winnings: i32) -> View {
         match self {
             Play::Blackjack(game) => game.view(chips, winnings),
+            Play::Slots(game) => game.view(chips, winnings),
+            Play::Roulette(game) => game.view(chips, winnings),
         }
     }
 }
@@ -69,19 +79,24 @@ impl Play {
 /// Les modèles d'une table, gardés d'une partie à l'autre avec leurs emplacements.
 enum Props {
     Blackjack(blackjack::Props),
+    Slots(slots::Props),
+    Roulette(roulette::Props),
 }
 
 impl Props {
     fn load(game: Game, vfs: &VirtualFileSystem, renderer: &mut Renderer, casino: &Casino) -> Option<Self> {
         match game {
             Game::Blackjack => blackjack::Props::load(vfs, renderer, casino).map(Props::Blackjack),
-            Game::Slots | Game::Roulette => None,
+            Game::Slots => slots::Props::load(vfs, casino).map(Props::Slots),
+            Game::Roulette => roulette::Props::load(vfs, renderer, casino).map(Props::Roulette),
         }
     }
 
     fn hide(&mut self, renderer: &mut Renderer) {
         match self {
             Props::Blackjack(props) => props.hide(renderer),
+            Props::Slots(props) => props.hide(renderer),
+            Props::Roulette(props) => props.hide(renderer),
         }
     }
 }
@@ -126,7 +141,8 @@ impl App {
         stake.fit(self.scene.machine.chips(table.casino));
         let play = match table.game {
             Game::Blackjack => Play::Blackjack(Blackjack::new(casino, stake, dice)),
-            Game::Slots | Game::Roulette => return,
+            Game::Slots => Play::Slots(Slots::new(casino, stake, dice)),
+            Game::Roulette => Play::Roulette(Roulette::new(stake, dice)),
         };
         let mut stage = None;
         if let (Some(renderer), Some(vfs)) = (self.renderer.as_mut(), self.vfs.as_ref()) {
@@ -179,6 +195,9 @@ impl App {
         for sound in report.sounds {
             self.audio.play_interface(sound);
         }
+        if let (Play::Roulette(game), 1..) = (&seat.play, report.played) {
+            println!("[Casino] La bille tombe sur {}.", game.fallen.map_or(String::new(), roulette_number));
+        }
         for _ in 0..report.played {
             self.scene.machine.game_played(game);
         }
@@ -216,16 +235,27 @@ impl App {
         };
         match (props, &seat.play) {
             (Props::Blackjack(props), Play::Blackjack(game)) => props.show(stage, renderer, vfs, casino, game),
+            (Props::Slots(props), Play::Slots(game)) => props.show(stage, renderer, vfs, game),
+            (Props::Roulette(props), Play::Roulette(game)) => props.show(stage, renderer, vfs, casino, game),
+            _ => {}
         }
     }
 
     /// Une touche de mise tenue la fait courir, de plus en plus vite.
     fn hold_bet(&mut self, dt: f32) {
         let down = |code| i32::from(self.pressed.contains(&code));
-        let way = (down(KeyCode::KeyE) + down(KeyCode::ArrowUp) - down(KeyCode::KeyQ) - down(KeyCode::ArrowDown)).signum()
-            + self.pad.bet();
+        let mut way = down(KeyCode::KeyE) - down(KeyCode::KeyQ) + self.pad.bet();
+        let arrows = [
+            down(KeyCode::ArrowRight) - down(KeyCode::ArrowLeft),
+            down(KeyCode::ArrowUp) - down(KeyCode::ArrowDown),
+        ];
         let Some(seat) = self.gambling.as_mut() else { return };
-        if way == 0 {
+        // À la roulette, les flèches promènent le sélecteur ; ailleurs, elles valent les touches de mise.
+        let walks = seat.table.game == Game::Roulette;
+        if !walks {
+            way += arrows[1];
+        }
+        if way == 0 && (!walks || arrows == [0, 0]) {
             seat.held = (0.0, 0);
             return;
         }
@@ -234,6 +264,10 @@ impl App {
             seat.held.0 -= PERIOD;
             let stride = STRIDES[((seat.held.1 / STRIDE) as usize).min(STRIDES.len() - 1)];
             seat.held.1 += 1;
+            if way == 0 {
+                seat.play.rules().aim(arrows);
+                continue;
+            }
             let till = Till { scripts: &mut self.scene.machine, casino: seat.table.casino };
             _ = seat.play.rules().shift_bet(way.signum() * stride, &till);
         }
@@ -246,11 +280,22 @@ impl App {
             self.screenshot();
             return true;
         }
+        if seat.table.game == Game::Roulette {
+            let way = match code {
+                KeyCode::ArrowLeft => [-1, 0],
+                KeyCode::ArrowRight => [1, 0],
+                KeyCode::ArrowUp => [0, 1],
+                KeyCode::ArrowDown => [0, -1],
+                _ => [0, 0],
+            };
+            seat.play.rules().aim(way);
+        }
         let code = match code {
+            _ if seat.table.game == Game::Roulette && code != KeyCode::Escape && code != KeyCode::Tab => code,
             KeyCode::ArrowUp => KeyCode::KeyE,
             KeyCode::ArrowDown => KeyCode::KeyQ,
             // On ne se lève pas au milieu d'un coup : Échap n'y vaut pas « Continuer ».
-            KeyCode::Escape | KeyCode::Tab if !seat.play.rules().is_idle() => return true,
+            KeyCode::Escape | KeyCode::Tab if seat.table.game != Game::Roulette && !seat.play.rules().is_idle() => return true,
             _ => code,
         };
         if let Some(key) = key_of(code) {
@@ -282,8 +327,32 @@ impl App {
         let codes = [KeyCode::KeyF, KeyCode::KeyW, KeyCode::KeyE, KeyCode::KeyQ, KeyCode::KeyS, KeyCode::KeyR];
         if let Some(rank) = self.menu.talk_at(self.cursor).filter(|&rank| rank < panel::KEYS.len()) {
             self.gambling_key(codes[rank]);
+        } else if self.point_at_table() {
+            self.gambling_key(KeyCode::KeyW);
         }
         true
+    }
+
+    /// La souris promène le sélecteur de la roulette.
+    pub(crate) fn gambling_hover(&mut self) -> bool {
+        if self.gambling.is_some() && self.menu.talk_at(self.cursor).is_none() {
+            self.point_at_table();
+        }
+        self.gambling.is_some()
+    }
+
+    /// Désigne ce que la souris montre du tapis, et dit s'il y a où miser.
+    fn point_at_table(&mut self) -> bool {
+        let cursor = self.cursor;
+        let (Some(seat), Some(renderer)) = (self.gambling.as_mut(), self.renderer.as_ref()) else { return false };
+        let place = (seat.table.game, seat.table.casino);
+        let (Some(Props::Roulette(props)), Some(stage), Play::Roulette(game)) =
+            (self.tables.0.get(&place), &seat.stage, &mut seat.play)
+        else {
+            return false;
+        };
+        let spot = props.under(stage, renderer, cursor, game);
+        spot.is_some_and(|spot| game.point(spot))
     }
 
     /// La console et les captures : s'asseoir, puis jouer ces touches. Un point laisse passer une seconde.

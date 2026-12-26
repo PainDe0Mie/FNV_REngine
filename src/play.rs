@@ -1094,7 +1094,7 @@ impl App {
         if self.mirror.is_some() {
             return self.reflectron_hover();
         }
-        if self.wheel_hover() || self.vigor.is_some() || self.level_hover() || self.picking_hover() || self.hacking_hover() || self.mending_hover() {
+        if self.wheel_hover() || self.vigor.is_some() || self.level_hover() || self.picking_hover() || self.gambling_hover() || self.hacking_hover() || self.mending_hover() {
             return;
         }
         let Some(index) = self.menu.talk_at(self.cursor) else { return };

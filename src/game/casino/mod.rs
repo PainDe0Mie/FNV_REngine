@@ -6,6 +6,8 @@
 
 pub mod blackjack;
 pub mod panel;
+pub mod roulette;
+pub mod slots;
 
 /// Les six touches que nomment les trois menus (`_PCButton_…`), dans l'ordre de leurs boutons.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,6 +34,12 @@ pub trait Rules {
     fn press(&mut self, key: Key, bank: &mut dyn Bank) -> bool;
     /// Change la mise de tant, si c'est le moment, et dit si elle a bougé.
     fn shift_bet(&mut self, by: i32, bank: &dyn Bank) -> bool;
+    /// Déplace le sélecteur d'un pas, à la roulette.
+    fn aim(&mut self, _way: [i32; 2]) {}
+    /// Le pose à cet endroit du tapis, et dit s'il y avait où miser.
+    fn point(&mut self, _at: [f32; 2]) -> bool {
+        false
+    }
     fn advance(&mut self, dt: f32, bank: &mut dyn Bank);
     fn view(&self, chips: i32, winnings: i32) -> View;
     /// Rien n'est en jeu : le joueur peut partir sans rien perdre.
@@ -72,6 +80,8 @@ pub enum Status {
     Result { net: i32, fate: Option<Fate> },
     /// Un texte du jeu.
     Named(Label),
+    /// Où l'on s'apprête à miser, et ce que cela rapporte pour un.
+    Aimed { name: Option<Label>, numbers: String, odds: i32 },
 }
 
 /// La Chance a retourné un coup, en bien ou en mal.

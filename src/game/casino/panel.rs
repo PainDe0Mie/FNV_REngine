@@ -91,6 +91,10 @@ impl Panel {
 fn told(esm: &EsmContents, status: &Status) -> String {
     let (net, fate) = match status {
         Status::Nothing => return String::new(),
+        Status::Aimed { name, numbers, odds } => {
+            let name = name.map_or(numbers.as_str(), |(setting, usual)| esm.text(setting, usual));
+            return format!("{} : {name}  {odds}:1", esm.text("sBetText", "Mise"));
+        }
         &Status::Named((setting, usual)) => return esm.text(setting, usual).to_string(),
         &Status::Result { net, fate } => (net, fate),
     };

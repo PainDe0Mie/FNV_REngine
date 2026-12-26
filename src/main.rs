@@ -4048,7 +4048,8 @@ impl App {
         }
         if matches!(self.menu.screen, Screen::Playing | Screen::Pause) && self.world_loaded {
             match code {
-                KeyCode::F5 => return self.quick_save(),
+                // Une mise en jeu ne s'enregistre pas : le jeu ne sauve pas non plus à une table.
+                KeyCode::F5 if self.gambling.is_none() => return self.quick_save(),
                 KeyCode::F9 => return self.quick_load(),
                 _ => {}
             }

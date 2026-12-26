@@ -56,6 +56,8 @@ pub struct Dose {
     pub kind: u32,
     /// Sa force : un total quand il est instantané, un montant par seconde quand il dure.
     pub magnitude: f32,
+    /// Jusqu'où il porte autour de sa cible, en pieds.
+    pub area: f32,
     /// En secondes.
     pub duration: f32,
     pub conditions: Vec<Condition>,
@@ -69,6 +71,7 @@ fn doses(body: &[u8]) -> Vec<Dose> {
             b"EFIT" if data.len() >= 12 => {
                 if let Some(dose) = out.last_mut() {
                     dose.magnitude = u32_at(data, 0) as f32;
+                    dose.area = u32_at(data, 4) as f32;
                     dose.duration = u32_at(data, 8) as f32;
                 }
             }

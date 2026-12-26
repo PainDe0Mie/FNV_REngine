@@ -1143,6 +1143,58 @@ mod tests {
         assert_eq!(m.reputation_value(REPUTE, 1), 12.0);
     }
 
+    /// Une tenue de la Légion : les siens nous croient des leurs, la RNC aussi, et les réputations
+    /// attendent qu'on l'ôte.
+    #[test]
+    #[ignore = "nécessite FalloutNV.esm"]
+    fn installed_a_uniform_fools_everyone_but_the_dogs() {
+        let esm = crate::formats::esm::load(&crate::vfs::installed_data().join("FalloutNV.esm")).unwrap();
+        let id = |name: &str| esm.forms_by_name[name];
+        let mut m = Machine::load(&esm);
+        let count = |m: &Machine, faction: &str| {
+            let of: Vec<u32> = esm.actor_refs.iter().map(|r| r.form_id).filter(|&who| m.in_faction(who, id(faction))).collect();
+            (of.iter().filter(|&&who| m.hostile_to_player(who)).count(), of.len())
+        };
+        let (ncr, legion) = ("armorncrfactionnv", "armorvcaesarslegionfaction");
+        let (trooper_count, _) = count(&m, ncr);
+        let (dress, repute) = (id("armornvclprime"), id("repnvcaesarslegion"));
+        m.call_law(Func::AddReputation, 0, &[Value::Ref(repute), Value::Number(0.0), Value::Number(5.0)]);
+        let before = [0, 1].map(|side| m.reputation_value(repute, side));
+        let tick = |m: &mut Machine| {
+            for _ in 0..90 {
+                m.tick(Frame { delta: 1.0 / 30.0, ..Default::default() });
+            }
+            m.drain_effects();
+        };
+        m.give(dress, 1);
+        assert!(m.wear(dress));
+        tick(&mut m);
+        assert_eq!(count(&m, legion).0, 0);
+        assert!(count(&m, ncr).0 > 300);
+        assert_eq!([0, 1].map(|side| m.reputation_value(repute, side)), [0.0; 2]);
+
+        // Un renifleur de la Légion à deux mètres, un autre au loin.
+        let sniffer = id("vcaesarslegionsnifferfaction");
+        let dogs: Vec<u32> = esm.actor_refs.iter().map(|r| r.form_id).filter(|&who| m.in_faction(who, sniffer)).take(2).collect();
+        let friendly = |m: &Machine| [0, 1].map(|dog| m.in_faction(dogs[dog], id(legion)));
+        assert_eq!(friendly(&m), [true; 2]);
+        m.follow(vec![(dogs[0], [140.0, 0.0, 0.0]), (dogs[1], [900.0, 0.0, 0.0])]);
+        tick(&mut m);
+        assert_eq!(friendly(&m), [false, true]);
+        println!("[Test] renifleurs hostiles : {:?}", [0, 1].map(|dog| m.hostile_to_player(dogs[dog])));
+        // Le joueur s'éloigne : au bout de cinq secondes, le chien oublie.
+        m.follow(vec![(dogs[0], [900.0, 0.0, 0.0])]);
+        tick(&mut m);
+        tick(&mut m);
+        tick(&mut m);
+        assert_eq!(friendly(&m), [true; 2]);
+
+        m.take_off(dress);
+        tick(&mut m);
+        assert_eq!(count(&m, ncr).0, trooper_count);
+        assert_eq!([0, 1].map(|side| m.reputation_value(repute, side)), before);
+    }
+
     /// Sur le vrai plugin : le saloon de Goodsprings, sa patronne et ses amis.
     #[test]
     #[ignore = "nécessite FalloutNV.esm"]

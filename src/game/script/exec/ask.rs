@@ -188,6 +188,7 @@ impl Machine {
             && (source.is_some_and(|s| self.player.spells.contains(&s))
                 || self.suffers(kind, source)
                 || self.player.effects.iter().any(|e| e.is_from(kind, source)))
+            || self.player.pulses.iter().any(|pulse| pulse.is(who, kind, source))
     }
 
     /// La quête choisie au Pip-Boy ou imposée par un script, ou 0.

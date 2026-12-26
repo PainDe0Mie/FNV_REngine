@@ -41,6 +41,7 @@ mod lists;
 mod maim;
 mod party;
 mod pockets;
+mod pulse;
 mod slumber;
 mod calendar;
 pub mod feats;
@@ -369,6 +370,9 @@ pub struct PlayerState {
     /// Le mode Hardcore ; voir `exec::hardcore`.
     #[serde(default)]
     pub hardcore: bool,
+    /// Ce que ses capacités font à son entourage ; voir [`pulse`].
+    #[serde(default)]
+    pub pulses: Vec<pulse::Pulse>,
     /// Ses dépendances, par capacité de manque (`SPEL`).
     #[serde(default)]
     pub addictions: std::collections::BTreeMap<u32, Addiction>,
@@ -512,6 +516,8 @@ pub struct Machine {
     places: Arc<HashMap<u32, esm::Standing>>,
     posts: HashMap<u32, esm::Standing>,
     residents: HashMap<u32, [f32; 3]>,
+    /// Tous ceux qui sont dans le même lieu que le joueur.
+    bystanders: Vec<u32>,
     combat: combat::Combat,
     slumber: slumber::Slumber,
     ledger: ask::Ledger,
@@ -680,6 +686,7 @@ impl Machine {
             places: esm.places.clone(),
             posts: HashMap::new(),
             residents: HashMap::new(),
+            bystanders: Vec::new(),
             combat: combat::Combat::new(esm),
             slumber: Default::default(),
             ledger: Default::default(),
@@ -1063,6 +1070,8 @@ impl Machine {
     /// Note où en sont les habitants du lieu où est le joueur : les scripts mesurent leur distance.
     pub fn follow(&mut self, residents: Vec<(u32, [f32; 3])>) {
         self.residents.clear();
+        self.bystanders.clear();
+        self.bystanders.extend(residents.iter().map(|&(form, _)| form));
         for (form, position) in residents {
             match self.by_form.get(&form) {
                 Some(&index) => self.instances[index].position = position,

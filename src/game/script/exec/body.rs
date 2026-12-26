@@ -350,6 +350,7 @@ impl Machine {
         for dose in magic.spells.get(&spell).into_iter().flatten() {
             if self.qualifies(&dose.conditions) && let Some(&kind) = magic.kinds.get(&dose.kind) {
                 self.dose(spell, kind, dose);
+                self.spread(spell, kind, dose);
             }
         }
         self.refresh_body();
@@ -462,21 +463,26 @@ impl Machine {
 
     /// Un bloc d'un script d'effet, au nom du joueur, `elapsed` secondes après le précédent. Rend ses
     /// variables.
-    pub(super) fn run_effect(&mut self, script: u32, event: &Event, mut slots: Vec<Value>, elapsed: f32) -> Vec<Value> {
+    pub(super) fn run_effect(&mut self, script: u32, event: &Event, slots: Vec<Value>, elapsed: f32) -> Vec<Value> {
+        self.run_effect_on(self.player_form, script, event, slots, elapsed)
+    }
+
+    /// Le même, au nom de `who`.
+    pub(super) fn run_effect_on(&mut self, who: u32, script: u32, event: &Event, mut slots: Vec<Value>, elapsed: f32) -> Vec<Value> {
         let Some(routine) = self.routines.get(&script).cloned() else { return slots };
         slots.resize(routine.variables.len(), Value::ZERO);
         let Some(body) = routine.handler(event).map(|h| h.body.clone()) else { return slots };
         if body.is_empty() {
             return slots;
         }
-        // L'exécution range les variables sous le nom du porteur, ici le joueur : on les reprend, sans
-        // déranger celles qu'il aurait déjà.
-        let before = self.memory.remove(&self.player_form);
-        let context = Context { self_ref: self.player_form, action: self.player_form, slots, elapsed, routine };
+        // L'exécution range les variables sous le nom du porteur : on les reprend, sans déranger
+        // celles qu'il aurait déjà.
+        let before = self.memory.remove(&who);
+        let context = Context { self_ref: who, action: self.player_form, slots, elapsed, routine };
         self.execute_body(&body, context);
-        let after = self.memory.remove(&self.player_form).unwrap_or_default();
+        let after = self.memory.remove(&who).unwrap_or_default();
         if let Some(before) = before {
-            self.memory.insert(self.player_form, before);
+            self.memory.insert(who, before);
         }
         after
     }
@@ -486,6 +492,7 @@ impl Machine {
     pub(super) fn tick_body(&mut self, dt: f32) {
         self.recover_ap(dt);
         self.tick_survival(dt);
+        self.tick_pulses(dt);
         let mut effects = std::mem::take(&mut self.player.effects);
         for effect in &mut effects {
             let by = effect.amount * dt.min(effect.left);
@@ -1014,7 +1021,7 @@ mod tests {
     }
 
     fn dose(kind: u32, magnitude: f32, duration: f32) -> Dose {
-        Dose { kind, magnitude, duration, conditions: Vec::new() }
+        Dose { kind, magnitude, duration, ..Default::default() }
     }
 
     /// Un joueur à 100 PV sur 200, et trois objets : un steak, une drogue de Force, un stimpak dont la

@@ -5,6 +5,7 @@ struct Snapshot {
     eye: vec4<f32>,
     // xyz = vers l'astre, w = âge, qui fait bourgeonner les nuages
     light: vec4<f32>,
+    projection: vec4<f32>,
 };
 @group(0) @binding(0) var<uniform> shot: Snapshot;
 @group(0) @binding(1) var t_noise: texture_3d<f32>;
@@ -72,7 +73,7 @@ fn toward_star(p: vec3<f32>) -> f32 {
 /// garde les formes, et donne à l'horizon, qu'on regarde le plus, deux fois la finesse du zénith.
 @fragment
 fn fs_sky(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
-    let p = (at.xy / SIDE * 2.0 - 1.0) * EDGE;
+    let p = (at.xy * shot.projection.x / SIDE * 2.0 - 1.0) * EDGE;
     let r2 = dot(p, p);
     let ray = vec3<f32>(2.0 * p, 1.0 - r2) / (1.0 + r2);
     if (ray.z <= 0.012) { return vec4<f32>(0.0); }

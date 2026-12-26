@@ -341,6 +341,14 @@ Les nuages se règlent dans **Environnement** et le relief dans **Détails**.
 Les commandes `nuages on|off` et `relief on|off` correspondent aux clés
 `bVolumetricClouds` et `bSurfaceRelief` du profil.
 
+Pour essayer un premier ciel plus rapide, lancez le jeu avec la variable
+d’environnement `FNV_ESSAI_NUAGES=1`. Avec les nuages en volume, les modèles sous
+le niveau Élevé et les textures en 512 ou 1K, le ciel commence en 512 × 512.
+La carte 2048 × 2048 se reconstruit en 64 images puis apparaît en fondu sur
+64 autres. La vignette automatique peut aussi utiliser l’aperçu. F2, les captures
+en ligne de commande et les sauvegardes manuelles gardent la pleine définition.
+Relancez sans cette variable pour revenir au comportement habituel.
+
 **Nuages en volume** fait flotter de vrais cumulus au-dessus du désert. Ils prennent la
 lumière du soleil, du couchant ou de la lune, et leur ombre glisse sur le sol. La météo du
 jeu décide de la part du ciel couverte, et ses voiles d’altitude restent peints. Avec

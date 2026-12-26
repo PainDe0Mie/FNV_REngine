@@ -256,8 +256,12 @@ impl Loader {
         // Fermer aussi la file des réponses, y compris celles déjà en route.
         self.link = None;
         self.names.clear();
-        self.footprint = None;
+        self.forget_footprint();
         self.forget();
+    }
+
+    pub(super) fn forget_footprint(&mut self) {
+        self.footprint = None;
     }
 
     fn forget(&mut self) {
@@ -907,11 +911,20 @@ mod tests {
         manager.diffuse_views.remove(&("herbe.dds".to_owned(), 100));
         assert_eq!(room - manager.room(), 72);
 
-        // Le moteur crée aussi les creux d'une surface, de 16 × 16 jusqu'à 1 × 1.
+        // Un mur charge la normale seule. Une autre pièce ajoute les creux,
+        // de 16 × 16 jusqu'à 1 × 1, sans nouvel envoi de la normale.
         let rock = PreparedTexture::Dds(DdsImage::from_levels(DdsFormat::Rgba8,
             vec![(16, 16, vec![128; 1024])], false));
         manager.insert_normal(&device, &queue, "pierre_n.dds", Some(&rock), true);
+        assert_eq!(room - manager.room(), 72 + 1024);
+        manager.insert_hollows(&device, "pierre_n.dds", Some(&rock));
         assert_eq!(room - manager.room(), 72 + 1024 + 341);
+
+        // Même dépense lorsque le terrain est connu dès le départ.
+        manager.clear();
+        manager.plan_hollows(std::iter::once("pierre.dds|pierre_n.dds|||0||relief"));
+        manager.insert_normal(&device, &queue, "pierre_n.dds", Some(&rock), true);
+        assert_eq!(room - manager.room(), 1024 + 341);
         manager.clear();
         assert_eq!(manager.room(), room);
     }
@@ -1142,7 +1155,7 @@ mod tests {
         manager.insert_normal(&device, &queue, "plis_n.dds", Some(&fabric(128)), true);
         let color = || PreparedTexture::Dds(DdsImage::from_levels(crate::formats::dds::DdsFormat::Rgba8,
             vec![(4, 2, vec![130; 32])], false));
-        let base = manager.insert_ready(&device, &queue, key, color(), super::super::Opacity::Solid);
+        let base = manager.insert_ready(&device, &queue, key, &color(), super::super::Opacity::Solid);
         let before = manager.cache_bytes();
         let worn = manager.insert_whole(&device, &queue, key, color());
         assert!(Arc::ptr_eq(&base, &worn));
@@ -1200,7 +1213,7 @@ mod tests {
         manager.side = 4096;
         manager.next_side = 1024;
         let key = "veste.dds";
-        let base = manager.insert_ready(&device, &queue, key, fabric(255), super::super::Opacity::Solid);
+        let base = manager.insert_ready(&device, &queue, key, &fabric(255), super::super::Opacity::Solid);
         let worn = manager.insert_whole(&device, &queue, key, fabric(255));
         assert!(!manager.stale() && !Arc::ptr_eq(&base, &worn));
 
@@ -1221,7 +1234,7 @@ mod tests {
         manager.side = 2048;
         manager.next_side = 2048;
         let key = "arme.dds";
-        let base = manager.insert_ready(&device, &queue, key, fabric(255), super::super::Opacity::Solid);
+        let base = manager.insert_ready(&device, &queue, key, &fabric(255), super::super::Opacity::Solid);
         let stowed = manager.insert_whole(&device, &queue, key, fabric(255));
         assert!(!Arc::ptr_eq(&base, &stowed));
         for shade in [128, 64] {

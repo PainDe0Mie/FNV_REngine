@@ -38,35 +38,77 @@ pub(super) fn shader() -> String {
     )
 }
 
-/// Ne décaler que les surfaces qui s'y prêtent. La carte de normales reste
-/// éclairée dans tous les cas, même sans carte de profondeur.
-fn has_relief(path: &str) -> bool {
-    const WITHOUT: [&str; 11] = [
-        "characters", "armor", "clothes", "weapons", "creatures", "plants", "trees", "effects", "interface", "clutter\\food", "pipboy",
-    ];
-    let path = path.to_ascii_lowercase().replace('/', "\\");
-    if WITHOUT.iter().any(|part| path.contains(part)) {
+/// La coque Havok appartient à tout le modèle. Dans une grotte, le sable et
+/// une porte en bois peuvent donc figurer sur la même liste. La pierre (0)
+/// est aussi la valeur par défaut de quantité de meubles.
+pub(super) fn has_relief(sub: &crate::formats::nif::NifSubMesh) -> bool {
+    use crate::formats::nif::BlendMode;
+    let m = &sub.material;
+    if m.normal.is_none() || m.blend != BlendMode::Opaque || m.alpha_threshold.is_some_and(|a| a > 0.0)
+        || m.unlit || m.grass || m.hair || m.skin || m.eye || sub.skin.is_some() || !sub.animation.is_empty()
+    {
         return false;
     }
-    // Sur un plancher ou une cloison, le décalage courbe les lignes droites
-    // et disjoint les panneaux. Les grottes rangées avec les bâtiments ont
-    // aussi des « floor » et « wall », même hors du dossier Caves dans les DLC.
-    let mut parts = path.rsplit('\\');
-    let file = parts.next().unwrap_or_default();
-    let building = parts.any(|part| matches!(part, "architecture" | "dungeons"));
-    if !building || path.contains("cave") || file.contains("rock") || file.contains("rubble") {
-        return true;
+    const SAND: u32 = 1 << 18;
+    const STONE: u32 = 1 | 1 << 2 | 1 << 10 | 1 << 19;
+    let sand = m.matters & SAND != 0;
+    let mineral = m.matters & !(STONE | SAND) == 0;
+    if m.matters == 0 || !sand && !mineral {
+        return false;
     }
-    // À Goodsprings des parois partagent un atlas, les tapis celui du manoir.
-    let flat = ["floor", "wall", "ceil", "door", "trim", "carpet", "tile", "interior", "mansionkit"];
-    !path.contains("\\nv_goodsprings\\") && !flat.iter().any(|part| file.contains(part))
+    // Le bit 11 de BSShaderFlags se rencontre notamment sur les parois
+    // rocheuses. Avec le sable, il autorise aussi de petits raccords.
+    let authored = sand || (mineral && m.shader_flags & (1 << 11) != 0);
+
+    // Une coque en béton (19) habille aussi les bureaux en ruine. Quand
+    // la coque *et* la brillance sont celles de l'exporteur par défaut,
+    // on ne sait pas distinguer leur plafond crevé d'une roche.
+    let unknown = m.matters == 1 && m.gloss == 10.0;
+    if !authored && (unknown || m.matters & (1 << 19) != 0) {
+        return false;
+    }
+
+    // Sur les matières ambiguës, chercher une surface modelée. Un plancher
+    // incliné reste un plan. Sur une marche ou une corniche, les normales
+    // changent entre les faces, sur un sol naturel elles varient aussi dans
+    // la face. Pondérer par l'aire pour ignorer les biseaux et les raccords.
+    let mut broad = 0.0;
+    let mut broad_curved = 0.0;
+    let mut area = 0.0;
+    let mut curved = 0.0;
+    let mut first = None;
+    let mut bent = false;
+    for &[i, j, k] in sub.indices.as_chunks::<3>().0 {
+        let [a, b, c] = [i as usize, j as usize, k as usize];
+        if a.max(b).max(c) >= sub.positions.len().min(sub.normals.len()) {
+            return false;
+        }
+        let edge = |p: usize| std::array::from_fn(|d| sub.positions[p][d] - sub.positions[a][d]);
+        let [x, y, z] = edge(b);
+        let [u, v, w] = edge(c);
+        let axis = [y * w - z * v, z * u - x * w, x * v - y * u];
+        let size = super::distance2(axis, [0.0; 3]).sqrt();
+        if size <= 1e-5 { continue; }
+        let normal = axis.map(|n| n / size);
+        let reference = *first.get_or_insert(normal);
+        bent |= super::distance2(normal, reference).min(super::distance2(normal, reference.map(|n| -n))) > 0.0001;
+        let varies = |i: usize, j: usize| super::distance2(sub.normals[i], sub.normals[j]) > 0.0025;
+        area += size;
+        let smooth = varies(a, b) || varies(b, c) || varies(c, a);
+        if smooth { curved += size; }
+        if size >= 32.0 * 32.0 {
+            broad += size;
+            if smooth { broad_curved += size; }
+        }
+    }
+    // Deux fois l'aire. Ne pas confondre les petits objets avec le terrain.
+    let side = if authored { 64.0 } else { 128.0 };
+    let natural = authored || broad_curved > broad * 0.5;
+    natural && bent && area >= 2.0 * side * side && curved > 0.5 * area
 }
 
 /// La carte des creux d'une carte de normales : 0 en surface, 1 au plus profond.
-pub(super) fn view_of(device: &wgpu::Device, fills: &mut Fills, path: &str, image: &PreparedTexture) -> Option<wgpu::TextureView> {
-    if !has_relief(path) {
-        return None;
-    }
+pub(super) fn view_of(device: &wgpu::Device, fills: &mut Fills, image: &PreparedTexture) -> Option<wgpu::TextureView> {
     let (width, height, bytes, format) = source(image)?;
     let levels = width.max(height).ilog2() + 1;
     let texture = device.create_texture(&wgpu::TextureDescriptor {
@@ -318,40 +360,82 @@ mod tests {
         assert!(slopes(&tilted, DdsFormat::Bc1, 4, 4)[0][0] < -0.8);
     }
 
-    #[test]
-    fn goodsprings_floors_walls_and_ceilings_stay_straight() {
-        for path in [
-            r"Textures\Dungeons\NV_CraftsmanHomesInterior\NVCraftsmanHomes_InteriorFloor_N.dds",
-            "dungeons/nv_craftsmanhomesinterior/nvcraftsmanhomes_interiorwall01_n.dds",
-            "textures/architecture/westside/nvcraftsmanintceiling_n.dds",
-            "textures/dungeons/office/offrmwallinside01_n.dds",
-            "textures/dungeons/office/offdoorsm01_n.dds",
-            "textures/dungeons/facility/facrmtrim01_n.dds",
-            "textures/dungeons/nv_goodsprings/nvsaloonint_n.dds",
-            "textures/dlc04/dungeons/dlc04mansionkit03_n.dds",
-        ] {
-            assert!(!has_relief(path), "{path}");
-        }
+    fn surface() -> crate::formats::nif::NifSubMesh {
+        let mut s = crate::formats::nif::NifSubMesh::default();
+        s.positions = vec![[0., 0., 0.], [256., 0., 0.], [0., 256., 0.], [256., 256., 40.]];
+        s.normals = vec![[0., 0., 1.], [0., -0.1, 0.995], [-0.1, 0., 0.995], [-0.1, -0.1, 0.99]];
+        s.indices = vec![0, 1, 2, 2, 1, 3];
+        s.material.normal = Some("textures/renomme/n.dds".into());
+        s.material.diffuse = Some("textures/renomme/a.dds".into());
+        s.material.matters = 1;
+        s.material.gloss = 40.0;
+        s
     }
 
     #[test]
-    fn cave_floors_and_walls_keep_their_relief() {
-        for path in [
-            "textures/dungeons/caves/cavesmoothfloor01_n.dds",
-            r"Textures\Dungeons\Caves\CaveRockWall03_N.dds",
-            "textures/dlc04/dungeons/dlc04cavesandyfloor01_n.dds",
-            "textures/landscape/rockwall01_n.dds",
-            "textures/dungeons/metro/rubblefloor01_n.dds",
-        ] {
-            assert!(has_relief(path), "{path}");
-        }
+    fn a_sloping_floor_and_an_upright_wall_stay_flat_even_with_smooth_normals() {
+        let mut s = surface();
+        for p in &mut s.positions { p[2] = 0.5 * p[0]; }
+        assert!(!has_relief(&s));
+        for p in &mut s.positions { p.swap(0, 2); }
+        assert!(!has_relief(&s));
+        s.material.matters = 1 << 9;
+        s.material.normal = Some("textures/dungeons/caves/cavesandyfloor01_n.dds".into());
+        assert!(!has_relief(&s));
     }
 
     #[test]
-    fn brick_and_dirt_have_relief_and_bodies_do_not() {
-        assert!(has_relief("textures\\architecture\\urban\\brick01_n.dds"));
-        assert!(has_relief("textures/landscape/dirt01_n.dds"));
-        assert!(!has_relief("Textures\\Characters\\Male\\body_n.dds"));
-        assert!(!has_relief("textures\\armor\\ncr\\ncr_n.dds"));
+    fn a_road_cutout_and_a_stone_step_keep_their_edges() {
+        let mut s = surface();
+        s.material.alpha_threshold = Some(32.0 / 255.0);
+        assert!(!has_relief(&s));
+        s.material.alpha_threshold = None;
+        s.normals.fill([0., 0., 1.]);
+        assert!(!has_relief(&s));
+    }
+
+    #[test]
+    fn broken_panels_and_sandy_seams_need_more_than_default_stone() {
+        let mut s = surface();
+        s.material.gloss = 10.0;
+        assert!(!has_relief(&s));
+        s.material.matters = 1 | 1 << 19;
+        assert!(!has_relief(&s));
+        s.material.matters = 1 << 2;
+        assert!(has_relief(&s));
+        for p in &mut s.positions { *p = p.map(|v| v * 0.375); }
+        assert!(!has_relief(&s));
+        s.material.matters = 1 << 18;
+        assert!(has_relief(&s));
+        s.material.matters = 1;
+        s.material.shader_flags = 1 << 11;
+        assert!(has_relief(&s));
+        s.material.matters = 1 << 9;
+        assert!(!has_relief(&s));
+    }
+
+    #[test]
+    fn a_cave_and_a_wall_can_share_both_images_in_either_order() {
+        use crate::render::texture::{key_materials, material_paths};
+        for path in [r"Textures\Dungeons\Office\offrmwallinside01_n.dds", "mod/renomme.dds"] {
+            let mut cave = surface();
+            cave.material.normal = Some(path.into());
+            // Pierre par défaut, pierre lourde, sable, et grotte avec porte.
+            for matters in [1, 1 << 10, 1 << 18, 1 | 1 << 9 | 1 << 18] {
+                cave.material.matters = matters;
+                assert!(has_relief(&cave));
+            }
+            let mut wall = cave.clone();
+            wall.material.matters = 1 << 9;
+            assert!(!has_relief(&wall));
+            for pair in [[cave.clone(), wall.clone()], [wall.clone(), cave.clone()]] {
+                let mut model = crate::formats::nif::NifModel { submeshes: pair.into(), ..Default::default() };
+                key_materials(&mut model);
+                let key = |i: usize| model.submeshes[i].material.diffuse.as_deref().unwrap();
+                assert_ne!(key(0), key(1));
+                assert_eq!(material_paths(key(0)), material_paths(key(1)));
+                assert_eq!(material_paths(key(0)).1, Some(path));
+            }
+        }
     }
 }

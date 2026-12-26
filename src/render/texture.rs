@@ -13,7 +13,7 @@
 //!    mêmes textures de béton, de sable ou de métal ; elles n'étaient chargées, décodées et
 //!    uploadées qu'une fois par modèle.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, LazyLock, Weak};
 
 use crate::formats::dds::{self, DdsFormat};
@@ -147,6 +147,7 @@ fn wgpu_format(format: DdsFormat, srgb: bool) -> wgpu::TextureFormat {
 // reste une diffuse seule, notamment pour le terrain, l'interface et le LOD.
 pub(super) fn key_materials(model: &mut crate::formats::nif::NifModel) {
     for sub in &mut model.submeshes {
+        let relief = super::relief::has_relief(sub);
         let mat = &mut sub.material;
         let emits = super::materials::emittance(mat) != 0.0;
         let Some(key) = &mut mat.diffuse else { continue };
@@ -156,7 +157,7 @@ pub(super) fn key_materials(model: &mut crate::formats::nif::NifModel) {
             key.push('|');
             key.push_str(mat.normal.as_deref().unwrap_or(""));
         }
-        if mat.environment.is_some() || threshold != 0 || glow.is_some() {
+        if mat.environment.is_some() || threshold != 0 || glow.is_some() || relief {
             key.push('|');
             key.push_str(mat.environment.as_deref().unwrap_or(""));
             key.push('|');
@@ -164,9 +165,14 @@ pub(super) fn key_materials(model: &mut crate::formats::nif::NifModel) {
             key.push('|');
             key.push_str(&threshold.to_string());
         }
-        if let Some(glow) = glow {
+        if glow.is_some() || relief {
             key.push('|');
-            key.push_str(glow);
+            key.push_str(glow.unwrap_or(""));
+        }
+        // Une dalle et du sable peuvent partager exactement les mêmes images.
+        // Seul le groupe change. Les peaux gardent leur clé diffuse|normale.
+        if relief {
+            key.push_str("|relief");
         }
     }
 }
@@ -180,6 +186,7 @@ struct MaterialKey<'a> {
     threshold: u8,
     /// Là où la surface émet de la lumière.
     glow: Option<&'a str>,
+    relief: bool,
 }
 
 impl<'a> MaterialKey<'a> {
@@ -191,13 +198,30 @@ impl<'a> MaterialKey<'a> {
         let mask = fields.next().filter(|s| !s.is_empty() && cube.is_some());
         let threshold = fields.next().and_then(|s| s.parse().ok()).unwrap_or(0);
         let glow = fields.next().filter(|s| !s.is_empty());
-        Self { diffuse, normal, cube, mask, threshold, glow }
+        let relief = fields.next() == Some("relief");
+        Self { diffuse, normal, cube, mask, threshold, glow, relief }
     }
 }
 
 pub(super) fn material_paths(key: &str) -> (&str, Option<&str>) {
     let material = MaterialKey::parse(key);
     (material.diffuse, material.normal)
+}
+
+/// Ce que le monde doit lire. Comme dans `diffuse_views`, deux matériaux partagent
+/// leurs pixels si le chemin et le seuil de découpe sont les mêmes. Chacun garde
+/// sa clé complète pour le relief, les reflets et la texture de près.
+pub(super) fn scene_images<'a>(keys: impl Iterator<Item = &'a str>) -> (Vec<Vec<&'a str>>, HashSet<&'a str>) {
+    let mut colors = HashMap::new();
+    let mut normals = HashSet::new();
+    for key in keys {
+        let material = MaterialKey::parse(key);
+        colors.entry((material.diffuse, material.threshold)).or_insert_with(Vec::new).push(key);
+        if let Some(path) = material.normal {
+            normals.insert(path);
+        }
+    }
+    (colors.into_values().collect(), normals)
 }
 
 /// Le chargement du monde traite les images en parallèle. Les pièces utilisent
@@ -223,6 +247,8 @@ pub struct TextureManager {
     normal_views: HashMap<String, Option<wgpu::TextureView>>,
     /// Les creux tirés de ces cartes, pour celles qui en ont. Voir [`super::relief`].
     hollow_views: HashMap<String, wgpu::TextureView>,
+    /// Normales dont au moins une matière de cette scène réclame les creux.
+    hollow_paths: std::collections::HashSet<String>,
     level: wgpu::TextureView,
     /// Cartes de normales sans canal alpha : le bind group le signale par un masque plein.
     unmasked: std::collections::HashSet<String>,
@@ -355,6 +381,7 @@ impl TextureManager {
             black_cube,
             normal_views: HashMap::new(),
             hollow_views: HashMap::new(),
+            hollow_paths: Default::default(),
             level,
             unmasked: Default::default(),
             maskless,
@@ -622,7 +649,7 @@ impl TextureManager {
     ) {
         if !self.cache.contains_key(key) {
             adjust_coverage(key, &mut prepared);
-            self.insert_ready(device, queue, key, prepared, opacity);
+            self.insert_ready(device, queue, key, &prepared, opacity);
         }
     }
 
@@ -648,6 +675,7 @@ impl TextureManager {
                 .and_then(|bytes| prepare(bytes, self.supports_bc));
             // Une seule lecture pour le fond et la version de près.
             if !self.normal_views.contains_key(path) {
+                self.plan_hollows(std::iter::once(key));
                 self.insert_normal(device, queue, path, image.as_ref(), scenery);
             }
             image
@@ -714,20 +742,28 @@ impl TextureManager {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         key: &str,
-        prepared: PreparedTexture,
+        prepared: &PreparedTexture,
         opacity: Opacity,
     ) -> Arc<wgpu::BindGroup> {
         if let Some(existing) = self.cache.get(key) {
             return existing.clone();
         }
 
-        let Some(bind_group) = self.bind(device, queue, key, &prepared, true) else {
+        let Some(bind_group) = self.bind(device, queue, key, prepared, true) else {
             return self.default.clone();
         };
 
         self.near.offer(key);
-        self.remember(key, &prepared, opacity, &bind_group);
+        self.remember(key, prepared, opacity, &bind_group);
         bind_group
+    }
+
+    /// Le monde lit toutes les normales avant d'assembler les matériaux.
+    pub(super) fn plan_hollows<'a>(&mut self, keys: impl Iterator<Item = &'a str>) {
+        self.hollow_paths.extend(keys.filter_map(|key| {
+            let material = MaterialKey::parse(key);
+            material.normal.filter(|_| material.relief).map(str::to_owned)
+        }));
     }
 
     pub(super) fn insert_normal(
@@ -742,11 +778,20 @@ impl TextureManager {
         }
         // Un chargement en lance des centaines : les prendre en route, plutôt que tous à la fin.
         self.fills.settle(queue, false);
-        if let Some(view) = image.and_then(|image| super::relief::view_of(device, &mut self.fills, path, image)) {
-            self.hollow_views.insert(path.to_owned(), view);
+        if self.hollow_paths.contains(path) {
+            self.insert_hollows(device, path, image);
         }
         // Mémoriser aussi les fichiers absents pour éviter de les redemander à chaque matériau.
         self.normal_views.insert(path.to_owned(), view);
+    }
+
+    fn insert_hollows(&mut self, device: &wgpu::Device, path: &str, image: Option<&PreparedTexture>) {
+        if let Some(view) = image.and_then(|image| super::relief::view_of(device, &mut self.fills, image)) {
+            self.hollow_views.insert(path.to_owned(), view);
+            // La normale et sa couleur étaient parfois déjà en place.
+            // Les creux seuls ne font pas avancer le compteur d'envois.
+            self.near.forget_footprint();
+        }
     }
 
     /// Le côté que garde un fichier. Une peau de visage se compose en 512, trop petite pour y gagner.
@@ -771,7 +816,7 @@ impl TextureManager {
         prepared: &PreparedTexture,
         scenery: bool,
     ) -> Option<Arc<wgpu::BindGroup>> {
-        let MaterialKey { diffuse, normal, cube, mask, threshold, glow } = MaterialKey::parse(key);
+        let MaterialKey { diffuse, normal, cube, mask, threshold, glow, relief } = MaterialKey::parse(key);
         if let Some(path) = cube && !self.cube_views.contains_key(path) {
             let view = self.environment_view(device, queue, path, true);
             self.cube_views.insert(path.to_owned(), view);
@@ -787,13 +832,24 @@ impl TextureManager {
             let view = image.and_then(|image| self.upload_levels(device, queue, path, &image, true, self.side.min(ACCESSORY)));
             self.glow_views.insert(path.to_owned(), view);
         }
-        if let Some(path) = normal && !self.normal_views.contains_key(path) {
-            // Les extérieurs préchargent les normales en parallèle. Les pièces et
-            // les changements de tenue peuvent ensuite introduire un nouveau fichier.
-            let image = self.source.as_ref()
-                .and_then(|vfs| vfs.read_texture(path).ok())
-                .and_then(|bytes| prepare(bytes, self.supports_bc));
-            self.insert_normal(device, queue, path, image.as_ref(), scenery);
+        if let Some(path) = normal {
+            let known = self.normal_views.contains_key(path);
+            let first = relief && !self.hollow_paths.contains(path);
+            if first {
+                self.hollow_paths.insert(path.to_owned());
+            }
+            if !known || first {
+                let image = self.source.as_ref()
+                    .and_then(|vfs| vfs.read_texture(path).ok())
+                    .and_then(|bytes| prepare(bytes, self.supports_bc));
+                if known {
+                    // Une nouvelle pièce réclame les creux d'une normale jusque-là
+                    // réservée à un mur. Ne pas remplacer la normale déjà en place.
+                    self.insert_hollows(device, path, image.as_ref());
+                } else {
+                    self.insert_normal(device, queue, path, image.as_ref(), scenery);
+                }
+            }
         }
         let variant = (diffuse.to_owned(), threshold);
         if !self.diffuse_views.contains_key(&variant) {
@@ -807,9 +863,9 @@ impl TextureManager {
     /// Assemble une matière dont les cartes sont déjà en mémoire, avec la couleur donnée, et la carte
     /// de normales si l'appelant en a une meilleure.
     fn dress(&self, device: &wgpu::Device, key: &str, view: &wgpu::TextureView, sharper: Option<&wgpu::TextureView>) -> Arc<wgpu::BindGroup> {
-        let MaterialKey { normal, cube, mask, glow, .. } = MaterialKey::parse(key);
+        let MaterialKey { normal, cube, mask, glow, relief, .. } = MaterialKey::parse(key);
         let blank = if normal.is_some_and(|p| self.unmasked.contains(p)) { &self.maskless } else { &self.flat };
-        let level = normal.and_then(|p| self.hollow_views.get(p)).unwrap_or(&self.level);
+        let level = normal.filter(|_| relief).and_then(|p| self.hollow_views.get(p)).unwrap_or(&self.level);
         let normal = sharper.or_else(|| self.normal_views.get(normal?)?.as_ref()).unwrap_or(&self.flat);
         let cube = cube.and_then(|p| self.cube_views.get(p)?.as_ref()).unwrap_or(&self.black_cube);
         let mask = mask.and_then(|p| self.mask_views.get(p)?.as_ref()).unwrap_or(blank);
@@ -965,6 +1021,7 @@ impl TextureManager {
         self.cache.clear();
         self.tints.clear();
         self.renewed.clear();
+        self.hollow_paths.clear();
         self.previous_count = 0;
         self.adopt_quality();
     }
@@ -1278,7 +1335,7 @@ mod tests {
             PreparedTexture::Dds(dds::DdsImage::from_levels(DdsFormat::Rgba8, vec![(1, 1, rgba.to_vec())], rgba[3] < 255))
         };
         let red = wall([255, 0, 0, 128]);
-        let first = textures.insert_ready(&device, &queue, key, red, Opacity::Other);
+        let first = textures.insert_ready(&device, &queue, key, &red, Opacity::Other);
         assert_eq!(textures.tint(key), Some(([1.0, 0.0, 0.0], true)));
 
         textures.reread();
@@ -1316,7 +1373,7 @@ mod tests {
         let mut textures = TextureManager::new(&device, &queue, false, 1);
         let key = "veste.dds";
         let cloth = |v| PreparedTexture::Dds(dds::DdsImage::from_levels(DdsFormat::Rgba8, vec![(1, 1, vec![v, 0, 0, 255])], false));
-        let first = textures.insert_ready(&device, &queue, key, cloth(0), Opacity::Solid);
+        let first = textures.insert_ready(&device, &queue, key, &cloth(0), Opacity::Solid);
         let mut previous = Weak::new();
 
         // Le personnage garde la première tenue pendant plusieurs relectures.
@@ -1340,6 +1397,19 @@ mod tests {
         for key in [r"textures\architecture\mur.dds", r"textures\armor\interfaces.dds"] {
             assert!(!is_interface(key), "{key}");
         }
+    }
+
+    #[test]
+    fn adding_relief_does_not_reduce_the_texture_budget_of_the_whole_scene() {
+        let flat = "sol.dds|n.dds";
+        let raised = "sol.dds|n.dds|||0||relief";
+        let cut = "sol.dds|n.dds|||128";
+        let shiny = "sol.dds|p.dds|metal.dds";
+        let (colors, normals) = scene_images([flat, raised, cut, shiny, "mur.dds|n.dds"].into_iter());
+        assert_eq!(colors.len(), 3);
+        assert_eq!(normals, HashSet::from(["n.dds", "p.dds"]));
+        assert!(colors.iter().any(|keys| keys == &[flat, raised, shiny]));
+        assert!(colors.iter().any(|keys| keys == &[cut]));
     }
 
     #[test]
@@ -1377,6 +1447,22 @@ mod tests {
         let key = |i: usize| MaterialKey::parse(model.submeshes[i].material.diffuse.as_deref().unwrap());
         assert_eq!((key(0).glow, key(0).normal, key(0).cube), (Some("sign_e.dds"), Some("sign_n.dds"), None));
         assert_eq!(key(1).glow, None);
+    }
+
+    #[test]
+    fn a_land_material_adds_relief_without_changing_the_lighting_maps() {
+        let marked = MaterialKey::parse("a.dds|n.dds|chrome.dds|mask.dds|128|e.dds|relief");
+        let normal = MaterialKey::parse("a.dds|n.dds|chrome.dds|mask.dds|128|e.dds");
+        assert!(marked.relief);
+        assert_eq!(MaterialKey { relief: false, ..marked }, normal);
+        let mut data = crate::formats::esm::EsmContents::default();
+        data.land_textures.insert(1, "mod/mur.dds".into());
+        data.land_normals.insert(1, "mod/mur_n.dds".into());
+        let ground = crate::render::world::ground::materials(&data);
+        let key = MaterialKey::parse(&ground[&1]);
+        assert!(key.relief);
+        assert_eq!(key.normal, Some("mod/mur_n.dds"));
+        assert!(!MaterialKey::parse("mod/mur.dds|mod/mur_n.dds").relief);
     }
 
     #[test]

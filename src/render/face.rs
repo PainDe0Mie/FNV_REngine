@@ -254,18 +254,27 @@ pub fn read_model(
             .map_err(|e| e.to_string())
             .and_then(|bytes| nif::parse(&bytes).map_err(|e| e.to_string()))
     };
-    let mut model = match parse_key(key) {
+    let model = match parse_key(key) {
         Some(key) => {
             let mut model = parse(key.path)?;
             if let Some(actor) = actor_of(contents, key.owner) {
                 wear(vfs, contents, &actor, key, &mut model, tints);
             }
+            name_materials(&mut model);
             model
         }
         None => {
             let outfit = parse_outfit(key);
             let path = outfit.map_or(key, |(_, _, path)| path);
             let mut model = parse(path)?;
+            if let Some((race, female, _)) = outfit
+                && let Some(race) = contents.races.get(&race)
+            {
+                show_skin(vfs, race.body(female), &mut model);
+            }
+            // La matière se lit sur les facettes d'origine. Un lissage et
+            // ses biseaux ne doivent pas changer la clé de texture.
+            name_materials(&mut model);
             nif::refine::model(&mut model, path, tints.detail);
             // Le feu d'un baril est un effet partagé, que son modèle ne fait que désigner. Les
             // épaves et les décors qui en appellent aussi attendent d'être regardés un par un :
@@ -288,14 +297,13 @@ pub fn read_model(
                     }));
                 }
             }
-            if let Some((race, female, _)) = outfit
-                && let Some(race) = contents.races.get(&race)
-            {
-                show_skin(vfs, race.body(female), &mut model);
-            }
             model
         }
     };
+    Ok(model)
+}
+
+fn name_materials(model: &mut NifModel) {
     // Une tenue peut comporter un bras découvert. Réciproquement, UpperBody.nif
     // contient le maillot, la peau et les sections de démembrement. Seule la
     // diffuse de la pièce permet de les distinguer.
@@ -305,8 +313,7 @@ pub fn read_model(
         }
     }
     // La peau et les yeux ont maintenant leur diffuse définitive.
-    texture::key_materials(&mut model);
-    Ok(model)
+    texture::key_materials(model);
 }
 
 /// Ce qu'un maillage est, pour le personnage qui le porte.

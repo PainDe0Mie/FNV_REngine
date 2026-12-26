@@ -3949,10 +3949,8 @@ pub fn load_world(
         .filter(|s| !s.dismember_cap)
         .filter_map(|s| s.material.diffuse.as_deref())
         .collect();
-    let normal_paths: HashSet<String> = wanted.iter()
-        .filter_map(|key| texture::material_paths(key).1.map(str::to_owned))
-        .collect();
-    stats.textures_unique = wanted.len() + normal_paths.len();
+    let (colors, normal_paths) = texture::scene_images(wanted.iter().map(String::as_str));
+    stats.textures_unique = colors.len() + normal_paths.len();
     let supports_bc = renderer.textures.supports_bc();
     // La carte entière ne tient pas en 2K, ni sur la carte graphique, ni en mémoire pendant la lecture.
     let base = renderer.textures.plan(stats.textures_unique);
@@ -3968,24 +3966,25 @@ pub fn load_world(
     // On distingue « absente du VFS » de « présente mais indécodable » : les deux se corrigent
     // très différemment, et un simple compteur ne dit pas laquelle des 297 textures a échoué.
     let adjusted = std::sync::atomic::AtomicUsize::new(0);
-    let results: Vec<Result<(String, PreparedTexture), (String, &'static str)>> = wanted
+    let results: Vec<Result<(Vec<&str>, PreparedTexture), (&str, &'static str)>> = colors
         .into_par_iter()
-        .map(|path| {
+        .map(|keys| {
+            let path = keys[0];
             // Une peau de visage se compose : elle n'existe dans aucune archive.
             if path.starts_with(face::TEXTURE_PREFIX) {
-                return match face::read_texture(vfs, &contents, &path, supports_bc) {
-                    Some(prepared) => Ok((path, prepared)),
+                return match face::read_texture(vfs, &contents, path, supports_bc) {
+                    Some(prepared) => Ok((keys, prepared)),
                     None => Err((path, "visage impossible à composer")),
                 };
             }
-            match vfs.read_texture(texture::material_paths(&path).0) {
+            match vfs.read_texture(texture::material_paths(path).0) {
                 Err(_) => Err((path, "absente des archives")),
                 Ok(bytes) => match texture::prepare(bytes, supports_bc) {
                     Some(mut prepared) => {
                         // Sur l'image entière : ses petits niveaux doivent garder autant de matière qu'elle.
-                        adjusted.fetch_add(texture::adjust_coverage(&path, &mut prepared), std::sync::atomic::Ordering::Relaxed);
-                        texture::shrink(&path, &mut prepared, base);
-                        Ok((path, prepared))
+                        adjusted.fetch_add(texture::adjust_coverage(path, &mut prepared), std::sync::atomic::Ordering::Relaxed);
+                        texture::shrink(path, &mut prepared, base);
+                        Ok((keys, prepared))
                     }
                     None => Err((path, "format non reconnu")),
                 },
@@ -4010,7 +4009,7 @@ pub fn load_world(
         stats.textures_unique - stats.textures_missing,
         t_tex.elapsed(),
         stats.textures_missing,
-        decoded.iter().filter(|(path, _)| path.starts_with(face::TEXTURE_PREFIX)).count()
+        decoded.iter().filter(|(keys, _)| keys[0].starts_with(face::TEXTURE_PREFIX)).count()
     );
     for (path, reason) in failures.iter().take(10) {
         eprintln!("[World]   texture ignorée ({reason}) : {path}");
@@ -4033,6 +4032,7 @@ pub fn load_world(
     let outdoor_lights = lights.clone();
     renderer.set_lights(lights);
 
+    renderer.textures.plan_hollows(decoded.iter().flat_map(|(keys, _)| keys.iter().copied()));
     for (path, image) in normals {
         renderer.textures.insert_normal(&renderer.device, &renderer.queue, path, image.as_ref(), true);
     }
@@ -4041,15 +4041,17 @@ pub fn load_world(
     // qui décide si le mélange alpha d'un matériau a un sens ou non.
     let mut textures_without_alpha: HashSet<String> = HashSet::new();
     let mut pierced: HashSet<String> = HashSet::new();
-    for (path, prepared) in decoded {
+    for (keys, prepared) in decoded {
         let opacity = prepared.opacity();
-        match opacity {
-            texture::Opacity::Pierced => { pierced.insert(path.clone()); }
-            texture::Opacity::Solid => { textures_without_alpha.insert(path.clone()); }
-            texture::Opacity::Other => {}
+        for key in keys {
+            match opacity {
+                texture::Opacity::Pierced => { pierced.insert(key.to_owned()); }
+                texture::Opacity::Solid => { textures_without_alpha.insert(key.to_owned()); }
+                texture::Opacity::Other => {}
+            }
+            let group = renderer.textures.insert_ready(&renderer.device, &renderer.queue, key, &prepared, opacity);
+            texture_groups.insert(key.to_owned(), group);
         }
-        let bind_group = renderer.textures.insert_ready(&renderer.device, &renderer.queue, &path, prepared, opacity);
-        texture_groups.insert(path, bind_group);
     }
     let reflected = materials.iter()
         .filter(|key| texture_groups.contains_key(**key) && renderer.textures.has_environment(key))
@@ -4826,6 +4828,7 @@ pub fn load_single_mesh(
         }
     };
 
+    texture::key_materials(&mut model);
     if pose.is_none() {
         nif::refine::model(&mut model, mesh_path, face::detail());
     }
@@ -4895,7 +4898,6 @@ pub fn load_single_mesh(
     let supports_bc = renderer.textures.supports_bc();
     let default_texture = renderer.textures.default_bind_group();
 
-    texture::key_materials(&mut model);
     for (i, sub) in model.submeshes.iter().enumerate() {
         if !sub.animation.is_empty() {
             let mut driven = Vec::new();

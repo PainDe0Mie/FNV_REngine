@@ -17,13 +17,13 @@ use super::{
 };
 use std::collections::{BTreeMap, HashMap};
 
-pub(super) fn materials(c: &esm::EsmContents) -> HashMap<u32, String> {
+pub(in crate::render) fn materials(c: &esm::EsmContents) -> HashMap<u32, String> {
     c.land_textures
         .iter()
         .map(|(&id, path)| {
-            // Même clé diffuse|normale que les matériaux NIF.
+            // Le relief du terrain ne dépend pas du nom choisi par un pack.
             let key = match c.land_normals.get(&id) {
-                Some(n) => format!("{path}|{n}"),
+                Some(n) => format!("{path}|{n}|||0||relief"),
                 None => path.clone(),
             };
             (id, key)

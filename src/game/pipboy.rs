@@ -1580,9 +1580,20 @@ mod tests {
         machine.set_hardcore(true);
         machine.set_actor_value(73, 640.);
         machine.tick(Frame { delta: 0.1, ..Default::default() });
+        show(2, &machine);
         show(3, &machine);
         let root = page.root;
         let find = |name: &str| tiles.find(root, name).unwrap_or_else(|| panic!("{name}"));
+        let (list, meter) = (find("stats_effects_container"), find("stats_h20_meter"));
+        assert!(tiles.num(list, "height") > 0. && !tiles.get(find("stats_no_effects"), "visible").truthy());
+        let rows = &page.status.as_ref().unwrap().effects.as_ref().unwrap().items;
+        assert!(rows.len() > 1 && tiles.num(rows[0], "y") == 0., "la première ligne est en haut");
+        for &row in rows {
+            let [name, effects] = ["stats_effect_name", "stats_effect_string"].map(|name| tiles.find(row, name).unwrap());
+            assert!(tiles.num(name, "width") < tiles.num(effects, "x"));
+        }
+        assert_eq!(tiles.num(meter, "x") + tiles.num(meter, "width"), tiles.num(find("stats_status_container"), "width"));
+        assert!(tiles.num(meter, "width") > tiles.num(meter, "_full_pos"), "le dernier trait est dans le cadre");
         assert!(tiles.get(find("stats_dehydration_container"), "visible").truthy());
         assert!(tiles.get(find("stats_slp_button"), "visible").truthy());
         assert_eq!(tiles.get(find("stats_player_h20"), "string").text(), "640");

@@ -35,6 +35,8 @@ pub(super) struct Hardships {
 impl Hardships {
     pub(super) fn build(t: &mut Tiles, root: TileId) -> Option<Self> {
         let root = t.find(root, "HardcoreMode")?;
+        // Le fichier ne le fait pas : sans cela, les codes resteraient dans le coin de l'écran.
+        t.set(root, "locus", true);
         t.set(root, "visible", false);
         let codes = CODES.iter().filter_map(|name| t.find(root, name)).collect::<Vec<_>>().try_into().ok()?;
         Some(Self { root, codes })

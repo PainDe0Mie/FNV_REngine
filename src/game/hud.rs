@@ -696,6 +696,8 @@ mod tests {
                 assert_eq!(t.get(tile("radiation_text_value"), "string").text(), "+1");
                 assert_eq!(t.get(tile("radiation_text"), "string").text(), "RAD");
                 assert!(t.get(tile("Dehydration"), "visible").truthy() && !t.get(tile("Hunger"), "visible").truthy());
+                let codes = tile("HardcoreMode");
+                assert!(t.get(codes, "locus").truthy() && t.num(codes, "x") > width / 2., "du côté des PA");
                 let (left, right) = (tile("Dehydration"), tile("Sleep"));
                 assert!(t.num(left, "x") < t.num(right, "x") - t.num(right, "width"), "sans se toucher");
                 assert!((t.num(tile("radiation_pointer"), "x") - 199.85).abs() < 0.1, "au milieu de l'échelle");

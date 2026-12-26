@@ -21,6 +21,13 @@ pub const RADIATION: usize = 1;
 const EFFECTS: usize = 2;
 /// Les jauges vont jusque-là.
 const MOST: f32 = 1000.0;
+/// La hauteur d'une ligne d'effet, dans `stats_effects_template`.
+const EFFECT_ROW: f32 = 56.0;
+/// Où il range la colonne des effets, et l'écart à garder après un nom plus long.
+const EFFECT_COLUMN: f32 = 300.0;
+const EFFECT_GAP: f32 = 16.0;
+/// Le fichier laisse au code celle de la liste : huit lignes remplissent le cadre du Pip-Boy.
+const EFFECT_ROWS: usize = 8;
 
 /// Une sous-page à jauge : le mal qu'elle montre, et les traits et tuiles où il va.
 struct Gauge {
@@ -42,7 +49,7 @@ pub(super) struct Status {
     root: TileId,
     container: TileId,
     buttons: [Option<TileId>; MODES.len()],
-    effects: Option<List>,
+    pub(super) effects: Option<List>,
     /// Ce que chaque crochet montre, et ses tuiles.
     pinned: [(u32, Vec<TileId>); GAUGES.len()],
 }
@@ -77,6 +84,9 @@ impl Status {
             }
         }
         let Some(carried) = carried else { return modes };
+        if let Some(gauge) = GAUGES.iter().find(|gauge| gauge.mode == mode) {
+            size(tiles, self.root, self.container, gauge);
+        }
         for (gauge, pinned) in GAUGES.iter().zip(&mut self.pinned) {
             let value = carried.player.values.get(&gauge.code).copied().unwrap_or(0.0);
             tiles.set(self.root, gauge.value, value.floor());
@@ -91,8 +101,43 @@ impl Status {
         if mode == EFFECTS && let Some(list) = self.effects.as_mut() {
             list.fill(tiles, &effect_rows(carried), 0);
             list.dim(tiles);
+            lay(tiles, list);
         }
         modes
+    }
+}
+
+/// Range les effets. Une ligne qui a sa propre hauteur la garde, au lieu de suivre celle de son texte.
+fn lay(tiles: &mut Tiles, list: &List) {
+    tiles.set(list.container, "height", EFFECT_ROW * EFFECT_ROWS as f32);
+    for (rank, &item) in list.items.iter().enumerate() {
+        tiles.set(item, "_y", EFFECT_ROW * rank as f32);
+        tiles.set(item, "height", EFFECT_ROW);
+        // « Déshydratation critique » dépasse la colonne du fichier : ses effets se décalent.
+        if let (Some(name), Some(effects)) = (tiles.find(item, "stats_effect_name"), tiles.find(item, "stats_effect_string")) {
+            tiles.set(effects, "x", (tiles.num(name, "width") + EFFECT_GAP).max(EFFECT_COLUMN));
+        }
+    }
+    if let Some(bar) = list.scrollbar {
+        tiles.set(bar, "_current_value", 0.0);
+        tiles.set(bar, "_number_of_visible_items", EFFECT_ROWS);
+    }
+}
+
+/// Donne aux crochets d'une jauge leur taille agrandie. Le fichier la lit dans `filewidth`, « already
+/// adjusted for zoom » ; notre moteur de tuiles y met celle de l'image seule, et la jauge débordait.
+fn size(tiles: &mut Tiles, root: TileId, page: TileId, gauge: &Gauge) {
+    let resist = gauge.bracket.replace("effects", "resist");
+    let meter = gauge.bracket.replace("effects_bracket", "meter");
+    for name in [gauge.bracket, &resist, &meter] {
+        let Some(tile) = tiles.find(root, name) else { continue };
+        let zoom = tiles.num(tile, "zoom") / 100.0;
+        let [width, height] = ["filewidth", "fileheight"].map(|side| tiles.num(tile, side) * zoom);
+        tiles.set(tile, "width", width);
+        tiles.set(tile, "height", height);
+        if name == gauge.bracket {
+            tiles.set(tile, "x", tiles.num(page, "width") - width);
+        }
     }
 }
 

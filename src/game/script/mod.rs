@@ -34,6 +34,7 @@ mod parse;
 // le Pip-Boy les affiche.
 pub use exec::{Activation, Change, Crime, Effect, Frame, Limp, Machine, MachineSave, Menu, Modifiers, PlayerState, QuestState, Situation, Swing, Taken, Wounds, actor_value_code, alignment, point, standing_in, standing_title, xp_for};
 pub use exec::feats::stat;
+pub use exec::gambling;
 pub use exec::{mended, protection, vigour, worth};
 pub use parse::{parse_fragment, parse_script};
 #[cfg(test)]

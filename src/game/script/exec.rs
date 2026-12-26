@@ -32,6 +32,7 @@ mod body;
 mod combat;
 mod crime;
 mod flinch;
+pub mod gambling;
 mod image;
 mod limbs;
 mod lists;
@@ -210,6 +211,8 @@ pub enum Effect {
     Open(Menu),
     /// `ShowBarterMenu` : ce marchand ouvre boutique, avec une remise ou une pénalité.
     Barter { merchant: u32, favour: i32 },
+    /// `ShowBlackjackMenuParams` et ses pareilles : le joueur s'assied à cette table.
+    Gamble(gambling::Table),
     /// Une porte s'ouvre ou se ferme, poussée par le joueur ou par un script.
     Swing { form: u32, open: bool },
     /// `PlayGroup` : jouer une séquence du modèle.
@@ -432,6 +435,9 @@ pub struct MachineSave {
     ledger: ask::Ledger,
     #[serde(default)]
     stagecraft: stagecraft::Stagecraft,
+    /// Ce que le joueur a gagné dans chaque casino.
+    #[serde(default)]
+    winnings: gambling::Winnings,
     #[serde(default)]
     calendar: calendar::Calendar,
     /// L'état de ce que le joueur a déposé dans un coffre.
@@ -483,6 +489,8 @@ pub struct Machine {
     combat: combat::Combat,
     slumber: slumber::Slumber,
     ledger: ask::Ledger,
+    winnings: gambling::Winnings,
+    houses: gambling::Houses,
     stagecraft: stagecraft::Stagecraft,
     calendar: calendar::Calendar,
     gear: wear::Gear,
@@ -647,6 +655,8 @@ impl Machine {
             combat: combat::Combat::new(esm),
             slumber: Default::default(),
             ledger: Default::default(),
+            winnings: Default::default(),
+            houses: gambling::Houses::new(esm),
             stagecraft: Default::default(),
             calendar: Default::default(),
             gear: wear::Gear::new(esm),
@@ -818,6 +828,7 @@ impl Machine {
             ledger: self.ledger.clone(),
             stagecraft: self.stagecraft.clone(),
             calendar: self.calendar.clone(),
+            winnings: self.winnings.clone(),
             stowed: self.gear.stowed.clone(),
             wrecks: self.wrecks.clone(),
             bag: self.bag.clone(),
@@ -851,6 +862,7 @@ impl Machine {
         self.ledger = saved.ledger;
         self.stagecraft = saved.stagecraft;
         self.calendar = saved.calendar;
+        self.winnings = saved.winnings;
         self.gear.stowed = saved.stowed;
         self.wrecks = saved.wrecks;
         self.bag.restore(saved.bag);
@@ -1311,6 +1323,14 @@ impl Machine {
                 if form == 0 {
                     return;
                 }
+                // Tronquée ici aussi : le caissier du casino divise les jetons du joueur par le prix d'un
+                // billet dans une variable entière d'une quête, puis multiplie ce qu'il y relit.
+                let routine = self.script_of(form).and_then(|script| self.routines.get(&script));
+                let kind = routine.and_then(|r| r.variables.get(*slot as usize)).map(|v| v.kind);
+                let value = match (kind, value) {
+                    (Some(VarKind::Integer), Value::Number(n)) => Value::Number(n.trunc()),
+                    _ => value,
+                };
                 // Un script qui se nomme lui-même — `set VCG01.bRunTimer to 1` dans le code
                 // d'une étape de `VCG01` — écrit dans ses propres cases, que l'exécution tient
                 // hors de la mémoire le temps du tour : écrire dans la mémoire serait écrit dans
@@ -1784,6 +1804,9 @@ impl Machine {
             Func::StartCombat => self.call_start_combat(on, values),
 
             Func::GetPCIsSex => Value::of(self.player.female == word(0).eq_ignore_ascii_case("female")),
+            Func::GetCasinoWinningsLevel | Func::ShowBlackjackMenu | Func::ShowSlotMachineMenu | Func::ShowRouletteMenu => {
+                self.call_gambling(func, values)
+            }
             // Le reste de ce que les scripts demandent : voir `ask`, qui signale ce qu'il ne tient pas.
             other => self.call_ask(other, on, values, context.self_ref),
         }

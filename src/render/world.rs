@@ -779,6 +779,11 @@ impl Rig {
     /// un figurant immobile n'a aucune raison d'être recalculé à chaque image, et la Mojave en
     /// compte plusieurs milliers.
     pub fn pose(&self, model: &mut nif::NifModel, time: f32, worn: bool) -> usize {
+        // Cette routine reçoit aussi les murs et les meubles de la zone.
+        // Un chapeau rigide, lui, suit la tête même sans poids de peau.
+        if !worn && model.submeshes.iter().all(|s| s.skin.is_none()) {
+            return 0;
+        }
         let world = self.skeleton.to_world(&animation::local_pose(&self.skeleton, &self.idle, time));
         let (mut positions, mut normals) = (Vec::new(), Vec::new());
         let mut posed = 0;
@@ -788,7 +793,7 @@ impl Rig {
             if sub.animation.fabric.is_some() {
                 continue;
             }
-            let Some(skin) = sub.skin.clone() else {
+            let Some(skin) = &sub.skin else {
                 if let Some(frame) = carried {
                     sub.positions.iter_mut().for_each(|p| *p = frame.apply_point(*p));
                     sub.normals.iter_mut().for_each(|n| *n = frame.apply_normal(*n));
@@ -796,11 +801,11 @@ impl Rig {
                 }
                 continue;
             };
-            let palette = animation::palette(&skin, &self.skeleton, &world);
+            let palette = animation::palette(skin, &self.skeleton, &world);
             animation::deform(
                 &sub.positions,
                 &sub.normals,
-                &skin,
+                skin,
                 &palette,
                 &mut positions,
                 &mut normals,
@@ -6198,6 +6203,19 @@ mod tests {
             let point = transform_point(&matrix, corner);
             assert_eq!(point, [100.0, -50.0, 7.0], "le sommet {corner:?} doit s'écraser sur le pivot");
         }
+    }
+
+    #[test]
+    #[ignore = "demande les archives du jeu"]
+    fn a_rigid_hat_follows_the_head_only_when_worn() {
+        let vfs = VirtualFileSystem::mount(crate::vfs::installed_data()).unwrap();
+        let rig = Rig::load(&vfs).unwrap();
+        let mut model = nif::NifModel::default();
+        model.submeshes.push(nif::NifSubMesh { positions: vec![[0.0; 3]], ..Default::default() });
+        assert_eq!(rig.pose(&mut model, rig.idle.start, false), 0);
+        assert_eq!(model.submeshes[0].positions, [[0.0; 3]]);
+        assert_eq!(rig.pose(&mut model, rig.idle.start, true), 1);
+        assert_ne!(model.submeshes[0].positions, [[0.0; 3]]);
     }
 
     #[test]

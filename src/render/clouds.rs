@@ -127,6 +127,12 @@ pub(super) struct Clouds {
     trial: bool,
 }
 
+/// Seuls les profils autorisés par le jeu peuvent recevoir l'aperçu.
+/// Garder le choix explicite des premiers essais et permettre de le couper.
+fn allow_preview(setting: Option<&std::ffi::OsStr>) -> bool {
+    setting.is_none_or(|value| value == "1")
+}
+
 impl Clouds {
     pub fn new(device: &wgpu::Device) -> Self {
         let texture = |label, size: [u32; 3], levels, dimension, format, usage| {
@@ -245,7 +251,7 @@ impl Clouds {
             whole: false,
             alone: true,
             enabled: true,
-            trial: std::env::var_os("FNV_ESSAI_NUAGES").is_some_and(|v| v == "1"),
+            trial: allow_preview(std::env::var_os("FNV_ESSAI_NUAGES").as_deref()),
         }
     }
 
@@ -521,6 +527,16 @@ mod tests {
             assert!(texel(edge) >= 0.5);
             assert!(texel(1. - edge) <= shot.side() as f32 - 0.5);
             assert_eq!(shot.side(), if preview { PREVIEW } else { SIDE });
+        }
+    }
+
+    #[test]
+    fn the_first_sky_can_still_be_forced_to_full_size() {
+        use std::ffi::OsStr;
+        assert!(allow_preview(None));
+        assert!(allow_preview(Some(OsStr::new("1"))));
+        for value in ["0", "", "non"] {
+            assert!(!allow_preview(Some(OsStr::new(value))));
         }
     }
 

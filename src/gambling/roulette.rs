@@ -15,6 +15,8 @@ use crate::render::Renderer;
 use crate::render::machine::Machine;
 use crate::vfs::VirtualFileSystem;
 
+/// La table dont on emprunte le regard : celle de la Sierra Madre a perdu sa caméra.
+const USUAL: &str = r"meshes\terminals\nv_roulette\nv_roulette-table.nif";
 const SELECTOR: &str = r"meshes\terminals\nv_roulette\nv_roulette-bet.nif";
 /// Le champ de la caméra du modèle, à une unité.
 const HALF: [f32; 2] = [0.4142, 0.3107];
@@ -38,6 +40,8 @@ const RED: &str = r"casino\mise refusée";
 
 pub(crate) struct Props {
     table: Machine,
+    /// Celle qui porte la caméra, si ce n'est pas elle.
+    eye: Option<Machine>,
     selector: Machine,
     /// Une pile par mise posée, prêtées dans l'ordre des mises.
     stacks: Vec<Machine>,
@@ -59,6 +63,7 @@ impl Props {
     pub fn load(vfs: &VirtualFileSystem, renderer: &mut Renderer, casino: &Casino) -> Option<Self> {
         let mut table = stage::load(vfs, &format!(r"meshes\{}", casino.roulette_table))?.textured_only();
         stage::bake(&mut table, &LAMPS, AMBIENT);
+        let eye = table.skeleton.find("Camera01").is_none().then(|| stage::load(vfs, USUAL)).flatten();
         let mut selector = stage::load(vfs, SELECTOR)?;
         let mut rank = 0;
         // Les deux pièces se suivent dans le fichier : le sélecteur, puis la croix.
@@ -71,7 +76,7 @@ impl Props {
             let picture: Arc<wgpu::BindGroup> = renderer.picture("Sélecteur de la roulette", 1, 1, &color);
             renderer.textures.keep(name, picture);
         }
-        Some(Self { table, selector, stacks: Vec::new() })
+        Some(Self { table, eye, selector, stacks: Vec::new() })
     }
 
     pub fn hide(&mut self, renderer: &mut Renderer) {
@@ -93,10 +98,16 @@ impl Props {
         pose
     }
 
-    /// D'où l'on regarde cette pose.
-    fn lens(&self, pose: &[NifTransform]) -> Option<Lens> {
-        let world = self.table.skeleton.to_world(pose);
-        let at = |name: &str| self.table.skeleton.find(name).map(|node| world[node].translation);
+    /// D'où l'on regarde la table à cet instant.
+    fn lens(&self, game: &Roulette) -> Option<Lens> {
+        let table = self.eye.as_ref().unwrap_or(&self.table);
+        let time = if let Phase::Spinning(time) = game.phase { time } else { f32::INFINITY };
+        let pose = match game.fallen {
+            Some(_) => stage::posed(table, &format!("Spin_{}", game.throw + 1), time),
+            None => table.rest(),
+        };
+        let world = table.skeleton.to_world(&pose);
+        let at = |name: &str| table.skeleton.find(name).map(|node| world[node].translation);
         Some(Lens::toward(at("Camera01")?, at("Camera01.Target")?, HALF))
     }
 
@@ -109,7 +120,7 @@ impl Props {
         game: &Roulette,
     ) {
         let pose = self.pose(game);
-        if let Some(lens) = self.lens(&pose) {
+        if let Some(lens) = self.lens(game) {
             stage.look(renderer, &lens);
         }
         stage.show(&mut self.table, renderer, vfs, pose, &|_| false);
@@ -147,7 +158,7 @@ impl Props {
 
     /// L'endroit du tapis sous ce point de l'écran.
     pub fn under(&self, stage: &Stage, renderer: &Renderer, cursor: [f32; 2], game: &Roulette) -> Option<[f32; 2]> {
-        let lens = self.lens(&self.pose(game))?;
+        let lens = self.lens(game)?;
         let ray = stage.ray(renderer, &lens, cursor);
         let far = -lens.at[2] / ray[2];
         (far > 0.0).then(|| [lens.at[0] + ray[0] * far, lens.at[1] + ray[1] * far])
@@ -166,6 +177,17 @@ mod tests {
     use super::*;
 
     /// La bille finit dans la case tirée, quelle qu'elle soit, et la caméra revient au tapis.
+    #[test]
+    #[ignore = "nécessite les données Steam de Fallout New Vegas"]
+    fn installed_every_table_has_its_eye() {
+        let vfs = VirtualFileSystem::mount(crate::vfs::installed_data()).unwrap();
+        for path in [r"terminals\nv_roulette\nv_roulette-table.nif", r"nvdlc01\terminals\nvdlc01_roulette\nvdlc01_roulette-table.nif"] {
+            let table = stage::load(&vfs, &format!(r"meshes\{path}")).unwrap();
+            let eye = if table.skeleton.find("Camera01").is_some() { table } else { stage::load(&vfs, USUAL).unwrap() };
+            assert!(["Camera01", "Camera01.Target"].iter().all(|name| eye.skeleton.find(name).is_some()), "{path}");
+        }
+    }
+
     #[test]
     #[ignore = "nécessite les données Steam de Fallout New Vegas"]
     fn installed_the_ball_ends_in_any_pocket() {

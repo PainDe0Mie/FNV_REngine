@@ -123,6 +123,18 @@ la sort puis tire, **R** recharge. Le compteur de munitions s'affiche sous la ja
 Un membre assez abîmé s'arrache ou éclate à la mort, selon l'arme et les chances écrites dans le
 plugin. Bouteilles et vaisselle se brisent sous les balles.
 
+## Casinos
+
+Achetez des jetons au caissier, puis asseyez-vous : le **blackjack**, les **machines à sous** et la
+**roulette** se jouent avec les tables, les menus et les règles de chaque casino. **A/E** baisse ou
+monte la mise (Q/E sur QWERTY), les autres touches sont écrites à l'écran, et les boutons se cliquent.
+À la roulette, les flèches ou la souris choisissent la case. **R** quitte la table. À la manette,
+**LT / RT** règlent la mise. Chaque casino tient le compte de vos gains, offre ses cadeaux, puis
+finit par vous interdire ses tables. **F5** attend la fin de la partie. La Caravane manque encore.
+
+Pour essayer une table sans y aller : `casino roulette gomorrah` dans la console
+(ou `blackjack`, `machine`).
+
 ## Options
 
 Ouvrez **Options → Audio** depuis le menu principal ou la pause. Avec les fichiers XML

@@ -209,13 +209,21 @@ pub(super) fn colors(block: &[u8], pierced: bool) -> [[f32; 3]; 16] {
 /// La profondeur sous le sommet des bosses, ou rien pour une surface plate.
 fn hollows(slopes: &[[f32; 2]], width: usize, height: usize) -> Option<Vec<u8>> {
     let heights = integrated(slopes, width, height);
-    let mut sorted = heights.clone();
-    sorted.sort_unstable_by(f32::total_cmp);
-    // Un grain isolé ne décide pas du niveau de la surface.
-    let (low, top) = (sorted[sorted.len() / 50], sorted[sorted.len() * 24 / 25]);
+    let (low, top) = height_range(&heights);
     let range = top - low;
     let share = (range / AMPLE).min(1.0).powf(0.6) / range.max(1e-6);
     (range > FLAT).then(|| heights.iter().map(|h| (((top - h) * share).clamp(0.0, 1.0) * 255.0).round() as u8).collect())
+}
+
+/// Écarter les grains isolés aux deux extrémités. Il suffit de placer les hauteurs
+/// aux 2e et 96e centiles à leur place dans le tableau.
+fn height_range(heights: &[f32]) -> (f32, f32) {
+    let n = heights.len();
+    let mut ranks = heights.to_vec();
+    let last = n * 24 / 25;
+    let top = *ranks.select_nth_unstable_by(last, f32::total_cmp).1;
+    let low = *ranks[..=last].select_nth_unstable_by(n / 50, f32::total_cmp).1;
+    (low, top)
 }
 
 /// La hauteur, en part du plus grand côté, dont la pente est la plus proche de celle demandée.
@@ -315,6 +323,20 @@ fn halved(texels: &[u8], width: u32, height: u32) -> (Vec<u8>, u32, u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_two_heights_match_the_full_sort_even_on_a_plateau() {
+        for (w, h) in [(16, 16), (32, 128), (256, 256)] {
+            let mut field: Vec<_> = (0..w * h).map(|i| (i * 17 % 83) as f32 - 41.).collect();
+            let mut expected = field.clone();
+            expected.sort_unstable_by(f32::total_cmp);
+            assert_eq!(height_range(&field), (expected[w * h / 50], expected[w * h * 24 / 25]));
+            field.fill(2.);
+            field[0] = -700.;
+            field[w * h - 1] = 900.;
+            assert_eq!(height_range(&field), (2., 2.));
+        }
+    }
 
     /// Des pentes connues rendent la hauteur dont elles viennent, sur un carré comme sur une bande.
     #[test]

@@ -735,6 +735,17 @@ struct Scene {
 }
 
 impl Scene {
+    /// L'heure change aussi entre deux images. Une sauvegarde peut suivre aussitôt un voyage
+    /// ou la fin d'une attente. Sous un toit, seul le ciel vu par les vitres doit changer.
+    fn sync_atmosphere(&self, renderer: &mut Renderer) {
+        let sky = self.sky.atmosphere();
+        renderer.set_outside_atmosphere(sky);
+        renderer.set_atmosphere(match self.interiors.get(&self.here) {
+            Some(mounted) if mounted.relief.is_none() => mounted.atmosphere,
+            _ => sky,
+        });
+    }
+
     /// Le décor qui arrête le joueur, là où il se trouve.
     ///
     /// Les deux mondes ne se mêlent jamais : les repères se recouvrant, garder la Mojave solide
@@ -2712,7 +2723,7 @@ impl App {
                 self.scene.sky.set_hour(hour);
                 self.audio.set_hour(hour);
                 if let Some(renderer) = self.renderer.as_mut() {
-                    renderer.set_atmosphere(self.scene.sky.atmosphere());
+                    self.scene.sync_atmosphere(renderer);
                 }
                 self.console.print(format!("Il est {}.", self.scene.sky.clock()));
             }
@@ -4601,11 +4612,7 @@ impl App {
             // mais elle n'y change rien de ce qu'on voit : une pièce close a son éclairage à elle,
             // fixe, que le plugin range dans son `XCLL`.
             self.scene.sky.advance(dt);
-            renderer.set_outside_atmosphere(self.scene.sky.atmosphere());
-            renderer.set_atmosphere(match self.scene.interiors.get(&self.scene.here) {
-                Some(mounted) if mounted.relief.is_none() => mounted.atmosphere,
-                _ => self.scene.sky.atmosphere(),
-            });
+            self.scene.sync_atmosphere(renderer);
         }
 
         // Les scripts, hors de l'emprunt du renderer. Ce qu'ils demandent ne s'applique pas

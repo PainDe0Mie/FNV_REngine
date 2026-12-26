@@ -262,6 +262,9 @@ impl App {
     /// Fait avancer le calendrier, et met chacun où il doit être à cette heure.
     pub(crate) fn skip_hours(&mut self, hours: f32) {
         self.scene.sky.skip(hours);
+        if let Some(renderer) = &mut self.renderer {
+            self.scene.sync_atmosphere(renderer);
+        }
         self.scene.refresh_packages = true;
         self.commutes.arriving = true;
     }

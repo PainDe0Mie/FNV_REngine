@@ -1,8 +1,9 @@
 //! Les explosions (`EXPL`) et les projectiles qui en portent une (`PROJ`).
 //!
 //! `EXPL.DATA` se lit sur `FragGrenadeExplosion` : force, dégâts, rayon, lumière, son, drapeaux, rayon
-//! du voile sur l'image, matières, second son, radiations. Le jeu joue les deux sons ensemble — l'aigu
-//! et le grave de la grenade sont deux fichiers.
+//! du voile sur l'image, matières, second son, puis les radiations qu'elle laisse : leur force, le temps
+//! qu'elles mettent à se dissiper et leur rayon. Le jeu joue les deux sons ensemble — l'aigu et le grave
+//! de la grenade sont deux fichiers.
 
 use super::{f32_at, string_subrecord, subrecord, u32_at, EsmContents};
 
@@ -32,6 +33,17 @@ pub struct Explosion {
     pub image: u32,
     pub image_radius: f32,
     pub look: Look,
+    pub fallout: Option<Fallout>,
+}
+
+/// Les radiations que laisse une explosion : la mini-bombe, l'aura d'une goule luminescente.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Fallout {
+    /// Par seconde, au centre.
+    pub rads: f32,
+    /// Le temps qu'elles mettent à disparaître, en secondes.
+    pub lasts: f32,
+    pub radius: f32,
 }
 
 /// Un projectile qui explose.
@@ -83,6 +95,9 @@ pub(super) fn read(out: &mut EsmContents, form: u32, blast: bool, body: &[u8]) {
             image: linked(b"MNAM"),
             image_radius: finite(f32_at(data, 24)),
             look: look(&model),
+            fallout: (data.len() >= 48)
+                .then(|| Fallout { rads: finite(f32_at(data, 36)), lasts: finite(f32_at(data, 40)), radius: finite(f32_at(data, 44)) })
+                .filter(|f| f.rads > 0.0 && f.lasts > 0.0 && f.radius > 0.0),
         };
         out.explosions.insert(form, explosion);
         return;

@@ -44,6 +44,7 @@ mod stagecraft;
 mod renewal;
 pub mod strays;
 mod summon;
+mod survival;
 mod talk;
 mod things;
 mod wardrobe;
@@ -54,6 +55,7 @@ pub use body::{ActiveEffect, Modifiers, Taken, point, xp_for};
 pub use crime::{Crime, alignment, standing_in, standing_title};
 pub use maim::Wounds;
 pub use slumber::Limp;
+pub use survival::{Geiger, ailment, felt};
 pub use wear::{mended, protection, vigour, worth};
 pub use wardrobe::Change;
 pub use talk::{Menu, Situation, Swing, actor_value_code};
@@ -350,6 +352,13 @@ pub struct PlayerState {
     /// Les capacités permanentes (`SPEL`) qu'un script lui a données.
     #[serde(default)]
     pub spells: Vec<u32>,
+    /// Ce qui relève ou abaisse ses caractéristiques en ce moment : la source, le numéro de la
+    /// caractéristique et de combien. Recalculé avec les effets, pour le Pip-Boy.
+    #[serde(skip)]
+    pub felt: Vec<(u32, u32, f32)>,
+    /// En pour cent, tout compris.
+    #[serde(skip)]
+    pub radiation_resistance: f32,
     /// Points de S.P.E.C.I.A.L. et compétences à marquer promis par une aptitude, pas encore placés.
     #[serde(default)]
     pub owed_special: u32,
@@ -498,6 +507,7 @@ pub struct Machine {
     package_kinds: HashMap<u32, u8>,
     law: crime::Law,
     body: body::Body,
+    exposure: survival::Exposure,
     things: things::Things,
     wardrobe: wardrobe::Wardrobe,
     image_effects: Arc<HashMap<u32, esm::image::ImageEffect>>,
@@ -663,6 +673,7 @@ impl Machine {
             package_kinds: esm.packages.iter().map(|(&form, p)| (form, p.kind)).collect(),
             law: crime::Law::new(esm),
             body: body::Body::new(esm),
+            exposure: survival::Exposure::new(esm),
             things: things::Things::new(&esm.stores),
             wardrobe: Default::default(),
             image_effects: esm.image_effects.clone(),
@@ -880,6 +891,7 @@ impl Machine {
         if saved.rng != 0 { self.rng.0 = saved.rng; }
         self.visuals = saved.visuals;
         self.effects.clear();
+        self.exposure.forget();
         self.refresh_body();
         self.wake_strays();
     }

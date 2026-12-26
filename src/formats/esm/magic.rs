@@ -12,7 +12,7 @@
 use std::collections::HashMap;
 
 use super::dialogue::{parse_condition, Condition};
-use super::{f32_at, i32_at, subrecord, subrecords, u32_at};
+use super::{f32_at, i32_at, subrecord, subrecords, u32_at, u32_subrecord};
 
 /// Un effet de base (`MGEF`). `DATA` fait 72 octets.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -193,8 +193,12 @@ impl PerkRules {
 pub struct Magic {
     pub kinds: HashMap<u32, EffectKind>,
     pub consumables: HashMap<u32, Consumable>,
-    /// Les effets de chaque capacité (`SPEL`).
+    /// Les effets de chaque capacité (`SPEL`) et de chaque enchantement (`ENCH`).
     pub spells: HashMap<u32, Vec<Dose>>,
+    /// L'enchantement que porte chaque vêtement (`ARMO.EITM`) : la combinaison anti-radiations.
+    pub worn: HashMap<u32, u32>,
+    /// La capacité que chaque eau exerce sur qui la boit (`WATR.XNAM`).
+    pub waters: HashMap<u32, u32>,
     pub perks: HashMap<u32, PerkRules>,
     /// Les livres de compétence, et la caractéristique que chacun relève. `BOOK.DATA`+1 compte les
     /// compétences à partir de zéro, dans l'ordre des caractéristiques 32 et suivantes ; 255 pour un
@@ -211,7 +215,16 @@ impl Magic {
     pub(super) fn read(&mut self, sig: &[u8], form: u32, body: &[u8]) {
         match sig {
             b"MGEF" => _ = self.kinds.insert(form, EffectKind::parse(body)),
-            b"SPEL" => _ = self.spells.insert(form, doses(body)),
+            b"SPEL" | b"ENCH" => _ = self.spells.insert(form, doses(body)),
+            b"ARMO" => match u32_subrecord(body, b"EITM") {
+                Some(enchantment) if enchantment != 0 => _ = self.worn.insert(form, enchantment),
+                _ => _ = self.worn.remove(&form),
+            },
+            b"WATR" => {
+                if let Some(drunk) = u32_subrecord(body, b"XNAM").filter(|&spell| spell != 0) {
+                    self.waters.insert(form, drunk);
+                }
+            }
             b"PERK" => _ = self.perks.insert(form, PerkRules::parse(body)),
             b"ALCH" => {
                 let enit = subrecord(body, b"ENIT").unwrap_or_default();

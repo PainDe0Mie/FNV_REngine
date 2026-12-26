@@ -21,6 +21,7 @@ pub mod stat {
     pub const BOOKS: u16 = 15;
     pub const STIMPAK_HEALTH: u16 = 16;
     pub const FOOD_HEALTH: u16 = 18;
+    pub const WATER: u16 = 19;
     pub const DOCTOR_BAGS: u16 = 26;
     pub const CHALLENGES: u16 = 27;
     pub const CRIPPLED: u16 = 30;

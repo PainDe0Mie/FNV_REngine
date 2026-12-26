@@ -113,6 +113,7 @@ mod sights;
 mod stealth;
 mod strays;
 mod street;
+mod survival;
 mod swim;
 mod vfs;
 
@@ -1692,6 +1693,8 @@ struct App {
     /// Accroupi, repéré, cherché.
     stealth: stealth::Stealth,
     swim: swim::Swim,
+    /// Ce qu'il reste au dernier grésillement du compteur de radiations.
+    crackle: f32,
     /// L'arme à l'œil.
     sights: sights::Sights,
     brawl: brawl::Brawl,
@@ -1808,6 +1811,7 @@ impl App {
             hostiles: hostiles::Hostiles::default(),
             stealth: Default::default(),
             swim: Default::default(),
+            crackle: 0.0,
             sights: Default::default(),
             brawl: Default::default(),
             strolling: false,
@@ -2039,6 +2043,7 @@ impl App {
             xp: self.hud_events.xp(),
             stealth: self.stealth_label(),
             air: self.air(),
+            geiger: self.scene.machine.geiger(),
             scope: self.scope_in_view(),
             weapon_condition: drawn.then(|| self.scene.machine.condition(self.scene.machine.player().weapon).unwrap_or(1.0)),
             prompt,
@@ -3208,6 +3213,9 @@ impl App {
             return;
         };
         println!("[Jeu] E : « {} » (0x{:08X}).", target.prompt, target.form);
+        if self.drink_from(target.form) {
+            return;
+        }
         self.hand_out(&target);
         let player = 0x14;
 
@@ -3728,6 +3736,9 @@ impl App {
         });
         self.aimed = found;
         self.aim_resident(eye, forward);
+        if self.aimed.is_none() {
+            self.aimed = self.aim_water(eye, forward);
+        }
         // Cloué au lit ou privé de ses commandes, le joueur ne peut rien activer : le jeu
         // n'affiche alors aucune invite.
         if !self.in_control() {
@@ -4586,6 +4597,7 @@ impl App {
             self.tick_gore(dt);
             self.tick_stealth(dt);
             self.tick_swim(dt);
+            self.tick_geiger(dt);
             self.tick_flinches(dt);
             self.tick_hostiles(dt);
             self.tick_doormen(dt);

@@ -26,16 +26,16 @@ use super::{Code, Context, Effect, EsmContents, Machine, Value};
 use crate::formats::esm::magic::{Change, Dose, EffectKind, Magic, Maths};
 use crate::formats::esm::dialogue::Condition;
 
+const ENDURANCE: u32 = 7;
 const LUCK: u32 = 11;
 const AP: u32 = 12;
 pub(super) const CRIT_CHANCE: u32 = 14;
 pub(super) const HEALTH: u32 = 16;
 const DAMAGE_RESISTANCE: u32 = 18;
-const RADIATION_RESISTANCE: u32 = 20;
+pub(super) const RADIATION_RESISTANCE: u32 = 20;
 const MEDICINE: u32 = 37;
 const SURVIVAL: u32 = 44;
-/// Les radiations accumulées, de 0 à 1000.
-pub const RADS: u32 = 54;
+pub use super::survival::felt::RADS;
 const DAMAGE_THRESHOLD: u32 = 76;
 
 /// Au-delà, une résistance ne protège plus davantage. La limite est celle de l'exécutable.
@@ -321,7 +321,7 @@ impl Machine {
     }
 
     /// Applique au joueur les effets d'une capacité (`CastImmediateOnSelf`).
-    fn cast_on_player(&mut self, spell: u32) {
+    pub(super) fn cast_on_player(&mut self, spell: u32) {
         let magic = self.body.magic.clone();
         for dose in magic.spells.get(&spell).into_iter().flatten() {
             if self.qualifies(&dose.conditions) && let Some(&kind) = magic.kinds.get(&dose.kind) {
@@ -412,7 +412,17 @@ impl Machine {
 
     /// La part de ce qu'il subit que le joueur garde, face à une résistance en pour cent.
     pub(super) fn player_resistance(&self, code: u32) -> f32 {
-        1.0 - self.body.modifiers.get(code).min(MAX_RESISTANCE) / 100.0
+        1.0 - (self.innate_resistance(code) + self.body.modifiers.get(code)).min(MAX_RESISTANCE) / 100.0
+    }
+
+    /// Chaque point d'Endurance après le premier protège des radiations à 2 %. Le calcul est à
+    /// l'exécutable : `FalloutNV.esm` n'a pas de réglage pour lui, et le chiffre vient du guide du jeu.
+    fn innate_resistance(&self, code: u32) -> f32 {
+        if code != RADIATION_RESISTANCE {
+            return 0.0;
+        }
+        let value = |code| self.player.values.get(&code).copied();
+        2.0 * (value(ENDURANCE).unwrap_or(1.0) - 1.0).max(0.0) + value(code).unwrap_or(0.0)
     }
 
     pub(super) fn damage_resisted(&self) -> f32 {
@@ -440,6 +450,7 @@ impl Machine {
 
     pub(super) fn tick_body(&mut self, dt: f32) {
         self.recover_ap(dt);
+        self.tick_survival(dt);
         let mut effects = std::mem::take(&mut self.player.effects);
         for effect in &mut effects {
             let by = effect.amount * dt.min(effect.left);
@@ -465,7 +476,7 @@ impl Machine {
         }
         // « Énergie solaire » rend un point de vie par seconde, dehors et de jour.
         let mut regained = 0.0;
-        self.each_ability(|kind, dose| {
+        self.each_ability(|_, kind, dose| {
             if !kind.recovers && kind.value == HEALTH as i32 {
                 regained += if kind.harms { -dose.magnitude } else { dose.magnitude };
             }
@@ -476,44 +487,49 @@ impl Machine {
         self.refresh_body();
     }
 
-    /// Les effets constants des aptitudes et des capacités du joueur, ceux dont les conditions
-    /// tiennent en ce moment.
-    fn each_ability(&mut self, mut found: impl FnMut(EffectKind, &Dose)) {
-        if self.player.perks.is_empty() && self.player.spells.is_empty() {
-            return;
-        }
+    /// Les effets constants des aptitudes, des capacités, des vêtements et des maux du joueur, ceux
+    /// dont les conditions tiennent en ce moment.
+    fn each_ability(&mut self, mut found: impl FnMut(u32, EffectKind, &Dose)) {
         let magic = self.body.magic.clone();
         let granted = self.player.perks.iter().flat_map(|(perk, &rank)| {
             let changes = magic.perks.get(perk).map_or(&[][..], |p| &p.changes[..]);
             changes.iter().filter_map(move |(at, _, change)| match change {
-                Change::Ability(spell) if at + 1 == rank => Some(*spell),
+                Change::Ability(spell) if at + 1 == rank => Some((*perk, *spell)),
                 _ => None,
             })
         });
-        let spells: Vec<u32> = granted.chain(self.player.spells.iter().copied()).collect();
-        for dose in spells.iter().filter_map(|spell| magic.spells.get(spell)).flatten() {
+        let worn = self.player.worn.iter().filter_map(|item| Some((*item, *magic.worn.get(item)?)));
+        let own = self.player.spells.iter().copied().chain(self.ailments()).map(|spell| (spell, spell));
+        let spells: Vec<(u32, u32)> = granted.chain(worn).chain(own).collect();
+        for (source, dose) in spells.iter().filter_map(|(from, spell)| Some((*from, magic.spells.get(spell)?)))
+            .flat_map(|(from, doses)| doses.iter().map(move |dose| (from, dose)))
+        {
             if let Some(&kind) = magic.kinds.get(&dose.kind)
                 && kind.archetype == 0
                 && self.qualifies(&dose.conditions)
             {
-                found(kind, dose);
+                found(source, kind, dose);
             }
         }
     }
 
     /// Recalcule ce qui s'ajoute à la fiche.
     pub(super) fn refresh_body(&mut self) {
-        let mut modifiers = Modifiers::default();
-        for effect in self.player.effects.iter().filter(|e| e.act == Act::Lend) {
-            modifiers.add(effect.value, effect.amount);
-        }
-        self.each_ability(|kind, dose| {
+        let lent = self.player.effects.iter().filter(|e| e.act == Act::Lend);
+        let mut felt: Vec<(u32, u32, f32)> = lent.map(|e| (e.source, e.value, e.amount)).collect();
+        self.each_ability(|source, kind, dose| {
             if kind.recovers && kind.value >= 0 {
-                modifiers.add(kind.value as u32, if kind.harms { -dose.magnitude } else { dose.magnitude });
+                felt.push((source, kind.value as u32, if kind.harms { -dose.magnitude } else { dose.magnitude }));
             }
         });
+        let mut modifiers = Modifiers::default();
+        for &(_, value, by) in &felt {
+            modifiers.add(value, by);
+        }
+        self.player.felt = felt;
         self.body.threshold = self.through_perks(point::THRESHOLD, 0.0, 0, 0) + modifiers.get(DAMAGE_THRESHOLD);
         self.body.modifiers = modifiers;
+        self.player.radiation_resistance = self.player_value(RADIATION_RESISTANCE);
     }
 
     pub fn modifiers(&self) -> &Modifiers {
@@ -551,6 +567,7 @@ impl Machine {
             24 => self.player.xp as f32,
             AP => self.action_points(),
             CRIT_CHANCE => self.critical_base(self.player_value(LUCK)) + self.modifiers().get(code),
+            RADIATION_RESISTANCE => 100.0 * (1.0 - self.player_resistance(code)),
             _ => self.player.values.get(&code).copied().unwrap_or(0.0),
         }
     }

@@ -205,7 +205,14 @@ impl App {
                 None
             }
             Hit::Key('S') => Some(KeyCode::KeyS),
+            Hit::Mode(mode) => {
+                self.menu.point_row(mode);
+                self.audio.play_interface("uipipboyselect");
+                None
+            }
             Hit::Key('E') => Some(KeyCode::KeyE),
+            Hit::Key('A') => Some(KeyCode::KeyA),
+            Hit::Key('X') => Some(KeyCode::KeyX),
             Hit::Key(_) => Some(KeyCode::KeyR),
         }
     }
@@ -261,6 +268,10 @@ impl App {
                 Some(("sNoWaitHostilActorsNear", "Impossible d'attendre avec des ennemis à proximité."))
             }
             (Some(Hindrance::Airborne), _) => Some(("sNoWaitInAir", "Impossible d'attendre en l'air.")),
+            _ if self.scene.machine.radiation_here() > 0.0 => Some(match asleep {
+                true => ("sNoSleepInRadiation", "Impossible de dormir en cas d'irradiation."),
+                false => ("sNoWaitInRadiation", "Impossible d'attendre en cas d'irradiation."),
+            }),
             _ if !asleep && self.air().is_some() => Some(("sNoWaitUnderWater", "Impossible d'attendre sous l'eau.")),
             _ if asleep && self.scene.machine.owner_of(bed).is_some() => {
                 Some(("sNoSleepInOwnedBed", "Impossible de dormir dans un lit appartenant à quelqu'un d'autre."))

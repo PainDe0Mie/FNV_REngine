@@ -1,0 +1,129 @@
+//! La page « État » de « Stats » : ses sous-pages, que des boutons ouvrent à gauche de l'écran.
+//!
+//! `stats_menu.xml` les range dans `stats_status_container`, dont le trait `user0` dit laquelle se
+//! montre : l'état des membres, les radiations, les effets en cours. Une aiguille lit `user1` (les
+//! radiations) sur `user2` ; le code n'a que les nombres, le malaise du moment et la liste des effets à
+//! fournir. Les flèches passent d'une sous-page à l'autre : c'est la « ligne choisie » de cette page.
+
+use super::{Carried, List, Row, TileId, Tiles};
+use crate::formats::esm::EsmContents;
+use crate::game::script::{ailment, felt::RADS};
+
+/// Les boutons, dans l'ordre de `user0`.
+pub(super) const MODES: [&str; 3] = ["stats_cnd_button", "stats_rad_button", "stats_eff_button"];
+pub const CONDITION: usize = 0;
+pub const RADIATION: usize = 1;
+const EFFECTS: usize = 2;
+/// Les jauges vont jusque-là.
+const MOST: f32 = 1000.0;
+
+/// Une sous-page à jauge : le mal qu'elle montre, et les traits et tuiles où il va.
+struct Gauge {
+    mode: usize,
+    code: u32,
+    value: &'static str,
+    label: &'static str,
+    bracket: &'static str,
+}
+
+const GAUGES: [Gauge; 1] =
+    [Gauge { mode: RADIATION, code: RADS, value: "user1", label: "_rads", bracket: "stats_rad_effects_bracket" }];
+
+pub(super) struct Status {
+    root: TileId,
+    container: TileId,
+    effects: Option<List>,
+    /// Ce que chaque crochet montre, et ses tuiles.
+    pinned: [(u32, Vec<TileId>); GAUGES.len()],
+}
+
+impl Status {
+    pub(super) fn build(tiles: &mut Tiles, root: TileId) -> Option<Self> {
+        let container = tiles.find(root, "stats_status_container")?;
+        tiles.set(root, "user2", MOST);
+        Some(Self {
+            root,
+            container,
+            effects: List::find(tiles, root, "stats_effects_container", "stats_effects_template"),
+            pinned: Default::default(),
+        })
+    }
+
+    #[cfg(test)]
+    pub(super) fn rows(&self) -> Vec<(String, String)> {
+        let text = |row: &Row, name: &str| row.traits.iter().find(|(key, _)| *key == name).map_or(String::new(), |(_, v)| v.text());
+        self.effects.iter().flat_map(|list| &list.shown).map(|row| (text(row, "user0"), text(row, "user1"))).collect()
+    }
+
+    /// Montre la sous-page `mode`. Rend leur nombre.
+    pub(super) fn update(&mut self, tiles: &mut Tiles, mode: usize, esm: &EsmContents, carried: Option<&Carried>) -> usize {
+        let mode = mode.min(MODES.len() - 1);
+        tiles.set(self.container, "user0", mode);
+        let Some(carried) = carried else { return MODES.len() };
+        for (gauge, pinned) in GAUGES.iter().zip(&mut self.pinned) {
+            let value = carried.player.values.get(&gauge.code).copied().unwrap_or(0.0);
+            tiles.set(self.root, gauge.value, value.floor());
+            tiles.set(self.root, gauge.label, esm.value_label(gauge.code).0);
+            if mode == gauge.mode {
+                pin(tiles, self.root, gauge, pinned, carried);
+            }
+        }
+        if let Some(tile) = tiles.find(self.root, "stats_rad_resist_level") {
+            tiles.set(tile, "string", format!("{}%", carried.player.radiation_resistance.round()));
+        }
+        if mode == EFFECTS && let Some(list) = self.effects.as_mut() {
+            list.fill(tiles, &effect_rows(carried), 0);
+            list.dim(tiles);
+        }
+        MODES.len()
+    }
+}
+
+/// Ce que le palier atteint retire, dans le crochet de sa jauge : « -1 END ».
+fn pin(tiles: &mut Tiles, root: TileId, gauge: &Gauge, pinned: &mut (u32, Vec<TileId>), carried: &Carried) {
+    let Some(bracket) = tiles.find(root, gauge.bracket) else { return };
+    let ailment = ailment(carried.contents, carried.player, gauge.code);
+    tiles.set(bracket, "visible", ailment != 0);
+    if pinned.0 == ailment {
+        return;
+    }
+    for tile in pinned.1.drain(..) {
+        tiles.remove(tile);
+    }
+    pinned.0 = ailment;
+    let magic = &carried.contents.magic;
+    let losses = magic.spells.get(&ailment).into_iter().flatten().filter_map(|dose| {
+        let kind = magic.kinds.get(&dose.kind).filter(|kind| kind.harms && kind.value >= 0)?;
+        Some((kind.value as u32, dose.magnitude))
+    });
+    for (index, (code, by)) in losses.enumerate() {
+        let Some(tile) = tiles.instantiate(bracket, "stats_rad_effects_template") else { break };
+        tiles.set(tile, "listindex", index);
+        tiles.set(tile, "string", format!("-{by:.0}"));
+        tiles.set(tile, "user1", carried.contents.value_label(code).1);
+        pinned.1.push(tile);
+    }
+}
+
+/// Les effets en cours, un par drogue, vêtement, aptitude ou mal : « Buffout   FOR +2, END +3 ».
+fn effect_rows(carried: &Carried) -> Vec<Row> {
+    let mut lines: Vec<(u32, Vec<String>)> = Vec::new();
+    for &(source, code, by) in &carried.player.felt {
+        let label = carried.contents.value_label(code).1;
+        if label.is_empty() || by == 0.0 {
+            continue;
+        }
+        let text = format!("{label} {by:+.0}");
+        match lines.iter_mut().find(|(from, _)| *from == source) {
+            Some((_, texts)) => texts.push(text),
+            None => lines.push((source, vec![text])),
+        }
+    }
+    lines
+        .into_iter()
+        .filter_map(|(source, texts)| {
+            let name = carried.contents.names.get(&source).filter(|name| !name.trim().is_empty())?;
+            Some(Row::new("").with("user0", super::shorten(name)).with("user1", texts.join(", ")).with("user2", true))
+        })
+        .collect()
+}

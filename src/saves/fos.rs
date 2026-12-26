@@ -137,6 +137,7 @@ fn header(b: &[u8]) -> Result<Header> {
         return Err("en-tête FOS incohérent".into());
     }
     let info = Info {
+        auto: None,
         name,
         level,
         location,
@@ -787,12 +788,12 @@ pub(super) fn export(b: &[u8], s: &State, shot: &image::RgbImage, merge: bool) -
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     // Petit fichier structurel sans données du jeu. Les tailles, les offsets et les
     // références sont construits indépendamment du code qui déplace les sections.
-    fn fixture() -> Vec<u8> {
+    pub(in crate::saves) fn fixture() -> Vec<u8> {
         fn field(b: &mut Vec<u8>, value: u32) {
             b.extend(value.to_le_bytes());
             b.push(b'|');

@@ -1,4 +1,5 @@
 //! Sauvegardes REngine et passerelle vers les fichiers FOS de New Vegas.
+mod automatic;
 mod browser;
 mod fos;
 
@@ -48,6 +49,8 @@ impl QuestionSave {
 
 #[derive(Serialize, Deserialize)]
 struct Info {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    auto: Option<u64>,
     name: String,
     level: u32,
     location: String,
@@ -164,6 +167,7 @@ impl State {
     }
     fn info(&self) -> Info {
         Info {
+            auto: None,
             name: self.character.name.clone(),
             level: self.character.level,
             location: self.location.clone(),
@@ -252,10 +256,19 @@ fn decompress(data: &[u8], limit: usize) -> Result<Vec<u8>> {
     }
     Ok(result)
 }
+fn preview_info(data: &[u8]) -> Option<Info> {
+    let mut input = data.strip_prefix(MAGIC)?;
+    serde_json::from_slice(take_block(&mut input, 8192).ok()?).ok()
+}
 fn native(state: &State, shot: &RgbImage, base: Option<&[u8]>) -> Result<Vec<u8>> {
+    native_numbered(state, shot, base, None, None)
+}
+fn native_numbered(
+    state: &State, shot: &RgbImage, base: Option<&[u8]>, auto: Option<u64>, packed: Option<&[u8]>,
+) -> Result<Vec<u8>> {
     state.validate()?;
     let mut b = MAGIC.to_vec();
-    let info = serde_json::to_vec(&state.info()).map_err(err)?;
+    let info = serde_json::to_vec(&Info { auto, ..state.info() }).map_err(err)?;
     if info.len() > 8192 || shot.dimensions() != THUMB {
         return Err("aperçu invalide".into());
     }
@@ -267,7 +280,9 @@ fn native(state: &State, shot: &RgbImage, base: Option<&[u8]>) -> Result<Vec<u8>
         return Err("état trop volumineux".into());
     }
     block(&mut b, &compress(&json)?);
-    if let Some(base) = base {
+    if let Some(model) = packed {
+        block(&mut b, model);
+    } else if let Some(base) = base {
         block(&mut b, &compress(base)?);
     } else {
         block(&mut b, &[]);
@@ -284,6 +299,13 @@ fn decode(b: Vec<u8>, esm: &EsmContents) -> Result<Loaded> {
             base: Some(b),
         });
     }
+    decode_native(&b)
+}
+fn decode_native(b: &[u8]) -> Result<Loaded> {
+    let (state, model) = native_parts(b)?;
+    Ok(Loaded { state, base: unpack_model(model)? })
+}
+fn native_parts(b: &[u8]) -> Result<(State, &[u8])> {
     let mut input = b
         .strip_prefix(MAGIC)
         .ok_or("format de sauvegarde inconnu")?;
@@ -300,14 +322,15 @@ fn decode(b: Vec<u8>, esm: &EsmContents) -> Result<Loaded> {
     if !input.is_empty() {
         return Err("fin de sauvegarde inattendue".into());
     }
-    let base = if base.is_empty() {
-        None
-    } else {
-        let b = decompress(base, MAX_FILE)?;
-        fos::info(&b)?;
-        Some(b)
-    };
-    Ok(Loaded { state, base })
+    Ok((state, base))
+}
+fn unpack_model(base: &[u8]) -> Result<Option<Vec<u8>>> {
+    if base.is_empty() {
+        return Ok(None);
+    }
+    let b = decompress(base, MAX_FILE)?;
+    fos::info(&b)?;
+    Ok(Some(b))
 }
 
 fn stamp() -> u128 {
@@ -317,6 +340,9 @@ fn stamp() -> u128 {
         .as_nanos()
 }
 pub(crate) fn publish(path: &Path, b: &[u8], replace: bool) -> Result<()> {
+    publish_checked(path, b, replace, |_| Ok(()))
+}
+fn publish_checked(path: &Path, b: &[u8], replace: bool, verify: impl FnOnce(&Path) -> Result<()>) -> Result<()> {
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -328,18 +354,21 @@ pub(crate) fn publish(path: &Path, b: &[u8], replace: bool) -> Result<()> {
         .create_new(true)
         .open(&tmp)
         .map_err(err)?;
-    let result = (|| -> std::io::Result<()> {
-        file.write_all(b)?;
-        file.sync_all()?;
+    let result = (|| -> Result<()> {
+        file.write_all(b).map_err(err)?;
+        file.sync_all().map_err(err)?;
         drop(file);
+        verify(&tmp)?;
         if replace {
             fs::rename(&tmp, path)
         } else {
             // Le lien publie le fichier complet sans jamais remplacer une partie existante.
             fs::hard_link(&tmp, path)
-        }
+        }.map_err(err)
     })();
-    let _ = fs::remove_file(&tmp);
+    if result.is_err() || !replace {
+        let _ = fs::remove_file(&tmp);
+    }
     result.map_err(|e| format!("{} : {e}", path.display()))
 }
 
@@ -707,6 +736,361 @@ mod tests {
         assert_eq!(app.scene.machine.furniture_of(player), 0);
     }
 
+    struct Autos {
+        root: PathBuf,
+        dir: PathBuf,
+        state: State,
+        shot: RgbImage,
+        esm: EsmContents,
+    }
+
+    impl Autos {
+        fn new() -> Self {
+            let id = std::thread::current().id();
+            let root = std::env::temp_dir().join(format!("rengine-autos-{}-{id:?}-{}", std::process::id(), stamp()));
+            fs::create_dir(&root).unwrap();
+            let dir = root.join("REngine");
+            fs::create_dir(&dir).unwrap();
+            let esm = EsmContents::default();
+            let mut state = example_save(&esm);
+            state.cell = 0;
+            Self { root, dir, state, shot: RgbImage::new(THUMB.0, THUMB.1), esm }
+        }
+
+        fn save(&mut self, elapsed: u64) -> Result<&'static str> {
+            self.state.elapsed = elapsed;
+            automatic::save(&self.dir, &self.state, &self.shot, None, &self.esm)
+        }
+
+        fn slots(&self) -> [Vec<u8>; 3] {
+            [AUTO, "Auto 2.reng", "Auto 3.reng"].map(|s| bytes(&self.dir.join(s)).unwrap())
+        }
+
+        fn filled() -> Self {
+            let mut test = Self::new();
+            for i in 1..=3 {
+                test.save(i).unwrap();
+            }
+            test
+        }
+    }
+
+    impl Drop for Autos {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.root);
+        }
+    }
+
+    impl Autos {
+        fn app(&self) -> App {
+            let mut opts = crate::Options::default();
+            opts.saves.dir = Some(self.root.clone());
+            opts.esm = self.state.esm.clone();
+            opts.world.worldspace = self.state.world.clone();
+            App::new(opts)
+        }
+
+        fn dated(&self, file: &str, bytes: &[u8], second: u64) {
+            let path = self.dir.join(file);
+            fs::write(&path, bytes).unwrap();
+            let time = UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000 + second);
+            OpenOptions::new().write(true).open(path).unwrap().set_modified(time).unwrap();
+        }
+    }
+
+    #[test]
+    fn continue_offers_only_compatible_autos_and_waits_for_confirmation() {
+        use winit::keyboard::KeyCode;
+        let mut t = Autos::new();
+        t.save(1).unwrap();
+        let world = std::mem::replace(&mut t.state.world, "AutreMonde".into());
+        t.save(2).unwrap();
+        t.state.world = world;
+        t.save(3).unwrap();
+        let [first, other, last] = t.slots();
+        t.dated(AUTO, &first, 0);
+        t.dated("Auto 2.reng", &other, 2);
+        t.dated("Auto 3.reng", &last[..last.len() - 1], 4);
+        t.dated(QUICK, &last, 2);
+        let mut app = t.app();
+        app.continue_game();
+        assert!(app.saves.browsing());
+        assert!(app.saves.pending.is_none() && !app.load_pending);
+        assert!(app.saves.message.as_ref().unwrap().0.contains("secours"));
+        app.browser_key(KeyCode::Escape);
+        assert!(!app.saves.browsing() && app.saves.pending.is_none());
+
+        app.continue_game();
+        app.browser_key(KeyCode::ArrowDown);
+        app.browser_key(KeyCode::Enter);
+        assert!(!app.saves.browsing() && app.load_pending);
+        assert_eq!(app.saves.pending.as_ref().unwrap().state.elapsed, 1);
+    }
+
+    #[test]
+    fn a_failed_manual_or_quick_load_never_selects_an_automatic_save() {
+        let t = Autos::filled();
+        let [a, b, c] = t.slots();
+        t.dated(AUTO, &a, 0);
+        t.dated("Auto 2.reng", &b, 2);
+        t.dated("Auto 3.reng", &c, 4);
+        let broken = &a[..a.len() - 1];
+        t.dated(QUICK, broken, 6);
+        let mut app = t.app();
+        app.continue_game();
+        assert!(!app.saves.browsing() && app.saves.pending.is_none());
+        app.quick_load();
+        assert!(!app.saves.browsing() && app.saves.pending.is_none());
+        t.dated("Partie 7.reng", broken, 8);
+        app.continue_game();
+        assert!(!app.saves.browsing() && app.saves.pending.is_none());
+        t.dated("Auto 3.reng", broken, 10);
+        app.request_load(&t.dir.join("Auto 3.reng"));
+        assert!(!app.saves.browsing() && app.saves.pending.is_none() && !app.load_pending);
+    }
+
+    #[test]
+    fn automatic_saves_keep_three_and_continue_the_latest_with_equal_dates() {
+        let mut t = Autos::new();
+        let legacy = native(&t.state, &t.shot, None).unwrap();
+        assert_eq!(preview_info(&legacy).unwrap().auto, None);
+        for file in [AUTO, QUICK, "Partie 7.reng"] {
+            fs::write(t.dir.join(file), &legacy).unwrap();
+        }
+        fs::write(t.root.join("Auto.fos"), fos::MAGIC).unwrap();
+        let rotating = ["Auto 2.reng", "Auto 3.reng", "Auto 4.reng"];
+        for i in 0..5 {
+            // Un retour à une partie plus ancienne fait reculer son compteur.
+            assert_eq!(t.save(100 - i as u64).unwrap(), rotating[i % 3]);
+        }
+        let times = rotating.map(|file| decode(bytes(&t.dir.join(file)).unwrap(), &t.esm).unwrap().state.elapsed);
+        assert_eq!(times, [97, 96, 98]);
+        for file in [AUTO, QUICK, "Partie 7.reng"] {
+            assert_eq!(bytes(&t.dir.join(file)).unwrap(), legacy);
+        }
+        assert_eq!(bytes(&t.root.join("Auto.fos")).unwrap(), fos::MAGIC);
+        let time = UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        for file in [AUTO, "Auto 2.reng", "Auto 3.reng", "Auto 4.reng", QUICK, "Partie 7.reng"] {
+            OpenOptions::new().write(true).open(t.dir.join(file)).unwrap().set_modified(time).unwrap();
+        }
+        let mut opts = crate::Options::default();
+        opts.saves.dir = Some(t.root.clone());
+        opts.esm = t.state.esm.clone();
+        opts.world.worldspace = t.state.world.clone();
+        let mut app = App::new(opts);
+        app.continue_game();
+        assert_eq!(app.saves.pending.unwrap().state.elapsed, 96);
+    }
+
+    fn preserve_unmarked_auto(damaged: bool) {
+        let mut t = Autos::new();
+        let mut original = native(&t.state, &t.shot, None).unwrap();
+        if damaged {
+            original.pop();
+        }
+        let path = t.dir.join(AUTO);
+        publish(&path, &original, false).unwrap();
+        t.state.elapsed = 17;
+        let manual = native(&t.state, &t.shot, None).unwrap();
+        let numbered = t.dir.join("Auto 2.reng");
+        publish(&numbered, &manual, false).unwrap();
+        let mut files = HashSet::new();
+        for n in 1..=12 {
+            let name = t.save(n).unwrap();
+            assert!(bytes(&path).unwrap() == original, "Auto.reng remplacée au passage {n}");
+            assert!(bytes(&numbered).unwrap() == manual, "partie manuelle remplacée au passage {n}");
+            files.insert(name);
+        }
+        assert_eq!(files.len(), 3);
+        assert_eq!(decode_native(&bytes(&path).unwrap()).is_err(), damaged);
+    }
+
+    #[test]
+    fn unmarked_auto_survives_four_rotations() {
+        preserve_unmarked_auto(false);
+    }
+
+    #[test]
+    fn truncated_unmarked_auto_survives_four_rotations() {
+        preserve_unmarked_auto(true);
+    }
+
+    #[test]
+    fn old_reng_readers_can_skip_the_rank_and_manual_bytes_keep_their_format() {
+        #[derive(Serialize, Deserialize)]
+        struct Legacy {
+            name: String, level: u32, location: String, time: String,
+        }
+        let t = Autos::new();
+        let manual = native(&t.state, &t.shot, None).unwrap();
+        let file = automatic::save(&t.dir, &t.state, &t.shot, None, &t.esm).unwrap();
+        let automatic = bytes(&t.dir.join(file)).unwrap();
+        let mut original = manual.strip_prefix(b"RENGSV01").unwrap();
+        let mut numbered = automatic.strip_prefix(b"RENGSV01").unwrap();
+        let header = take_block(&mut original, 8192).unwrap();
+        let legacy: Legacy = serde_json::from_slice(take_block(&mut numbered, 8192).unwrap()).unwrap();
+        assert_eq!(serde_json::to_vec(&legacy).unwrap(), header);
+        assert!(original == numbered, "miniature, état et modèle doivent rester identiques");
+        assert_eq!(preview_info(&manual).unwrap().auto, None);
+        assert_eq!(preview_info(&automatic).unwrap().auto, Some(1));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_refused_readback_keeps_all_three_previous_files() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let t = Autos::filled();
+        let before = t.slots();
+        let result = publish_checked(&t.dir.join(AUTO), &before[2], true, |tmp| {
+            let _held = OpenOptions::new().read(true).share_mode(0).open(tmp).unwrap();
+            automatic::verify(tmp, &before[2], None, &t.esm)
+        });
+        assert!(result.is_err());
+        assert_eq!(t.slots(), before);
+        assert!(!fs::read_dir(&t.dir).unwrap().flatten().any(|p| p.path().extension().is_some_and(|e| e == "tmp")));
+    }
+
+    #[test]
+    fn automatic_saves_replace_a_broken_body_before_either_good_slot() {
+        let mut t = Autos::filled();
+        let before = t.slots();
+        let last = &before[2];
+        fs::write(t.dir.join("Auto 3.reng"), &last[..last.len() - 1]).unwrap();
+        assert_eq!(t.save(4).unwrap(), "Auto 3.reng");
+        let after = t.slots();
+        assert_eq!(after[..2], before[..2]);
+        assert_eq!(preview_info(&after[2]).unwrap().auto, Some(4));
+        assert_eq!(decode_native(&after[2]).unwrap().state.elapsed, 4);
+    }
+
+    #[test]
+    fn automatic_saves_leave_unknown_occupants_and_manual_copies_alone() {
+        let mut t = Autos::new();
+        let data = native(&t.state, &t.shot, None).unwrap();
+        fs::write(t.dir.join(AUTO), fos::MAGIC).unwrap();
+        fs::write(t.dir.join("Auto 2.reng"), &data).unwrap();
+        let third = t.dir.join("Auto 3.reng");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(t.dir.join("Auto 2.reng"), &third).unwrap();
+        #[cfg(not(unix))]
+        fs::create_dir(&third).unwrap();
+        for (i, file) in ["Auto 4.reng", "Auto 5.reng", "Auto 6.reng", "Auto 4.reng"].iter().enumerate() {
+            assert_eq!(t.save(i as u64).unwrap(), *file);
+        }
+        assert_eq!(bytes(&t.dir.join(AUTO)).unwrap(), fos::MAGIC);
+        assert_eq!(bytes(&t.dir.join("Auto 2.reng")).unwrap(), data);
+        assert!(!third.symlink_metadata().unwrap().is_file());
+    }
+
+    #[test]
+    fn automatic_saves_reject_invalid_state_before_replacing_any_slot() {
+        let mut t = Autos::filled();
+        let before = t.slots();
+        t.state.cell = 123;
+        assert!(t.save(4).unwrap_err().contains("cellule intérieure absente"));
+        t.state.cell = 0;
+        // Une valeur non finie devient null en JSON, illisible par la machine.
+        t.state.machine.globals.insert("timescale".into(), f32::NAN);
+        assert!(native(&t.state, &t.shot, None).is_ok());
+        assert!(t.save(5).is_err());
+        assert_eq!(t.slots(), before);
+    }
+
+    #[test]
+    fn concurrent_rotation_and_late_creation_never_overwrite_another_writer() {
+        let mut t = Autos::filled();
+        let before = t.slots();
+        let lock = OpenOptions::new().write(true).open(t.dir.join(".rengine-auto.lock")).unwrap();
+        lock.try_lock().unwrap();
+        assert!(t.save(4).is_err());
+        assert_eq!(t.slots(), before);
+        drop(lock);
+
+        let path = t.dir.join("Auto 4.reng");
+        let result = publish_checked(&path, &before[0], false, |tmp| {
+            automatic::verify(tmp, &before[0], None, &t.esm)?;
+            // Le nom était libre au début, un autre programme l'a pris entre-temps.
+            fs::write(&path, b"autre partie").map_err(err)
+        });
+        assert!(result.is_err());
+        assert_eq!(t.slots(), before);
+        assert_eq!(t.save(5).unwrap(), AUTO);
+        assert_eq!(bytes(&path).unwrap(), b"autre partie");
+    }
+
+    #[test]
+    fn failed_verification_and_failed_rename_preserve_all_three_slots() {
+        let t = Autos::filled();
+        let before = t.slots();
+        let path = t.dir.join(AUTO);
+        let data = &before[2];
+        let checked = |tmp: &Path| automatic::verify(tmp, data, None, &t.esm);
+        let result = publish_checked(&path, data, true, |tmp| {
+            let mut changed = bytes(tmp)?;
+            // La miniature reste lisible, seule la comparaison des octets détecte ce changement.
+            changed[16384] ^= 1;
+            assert!(decode_native(&changed).is_ok());
+            fs::write(tmp, changed).map_err(err)?;
+            checked(tmp)
+        });
+        assert!(result.unwrap_err().contains("relecture"));
+        assert!(publish_checked(&path, data, true, |tmp| {
+            fs::remove_file(tmp).map_err(err)?;
+            checked(tmp)
+        }).is_err());
+        assert!(publish_checked(&path, data, true, |tmp| {
+            checked(tmp)?;
+            fs::remove_file(tmp).map_err(err)
+        }).is_err());
+        assert_eq!(t.slots(), before);
+        assert!(!fs::read_dir(&t.dir).unwrap().flatten().any(|p| p.path().extension().is_some_and(|e| e == "tmp")));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_sharing_violation_does_not_remove_the_oldest_slot() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let mut t = Autos::filled();
+        let before = t.slots();
+        let held = OpenOptions::new().read(true).share_mode(1).open(t.dir.join(AUTO)).unwrap();
+        assert!(t.save(4).is_err());
+        assert_eq!(t.slots(), before);
+        drop(held);
+        assert_eq!(t.save(5).unwrap(), AUTO);
+    }
+
+    #[test]
+    fn automatic_saves_check_each_distinct_model_and_never_reuse_another_import() {
+        let t = Autos::new();
+        let first = fos::tests::fixture();
+        let save = |model: Option<&[u8]>| {
+            automatic::save(&t.dir, &t.state, &t.shot, model, &t.esm).unwrap()
+        };
+        for _ in 0..3 {
+            save(Some(&first));
+        }
+        let [old, mut bad, latest] = t.slots();
+        let size = native_parts(&bad).unwrap().1.len();
+        let start = bad.len() - size;
+        bad[start] = 0;
+        assert!(decode_native(&bad).is_err());
+        fs::write(t.dir.join("Auto 2.reng"), bad).unwrap();
+        assert_eq!(save(Some(&first)), "Auto 2.reng");
+        let [a, repaired, c] = t.slots();
+        assert_eq!((a, c), (old, latest));
+        assert_eq!(decode_native(&repaired).unwrap().base.as_deref(), Some(first.as_slice()));
+
+        let mut second = first;
+        // Ne changer qu'un pixel du modèle. Les deux imports demeurent lisibles.
+        let image = 15 + u32::from_le_bytes(second[11..15].try_into().unwrap()) as usize;
+        second[image] ^= 1;
+        fos::read(&second, &t.esm).unwrap();
+        let path = t.dir.join(save(Some(&second)));
+        assert_eq!(decode_native(&bytes(&path).unwrap()).unwrap().base, Some(second));
+        let path = t.dir.join(save(None));
+        assert!(decode_native(&bytes(&path).unwrap()).unwrap().base.is_none());
+    }
+
     #[test]
     fn new_files_never_replace_originals() {
         let path = std::env::temp_dir().join(format!("rengine-{}.fos", stamp()));
@@ -891,12 +1275,21 @@ impl App {
         if self.opts.screenshot.is_some() || self.opts.bench.is_some() {
             return;
         }
-        self.slot_save(AUTO, true)
+        let saved = self.capture_state().and_then(|(state, shot)| {
+            automatic::save(&self.opts.saves.local(), &state, &shot, self.saves.base.as_deref(), &self.scene.contents)
+        });
+        match saved {
+            Ok(file) => {
+                self.menu.has_saves = true;
+                self.save_notice(format!("Partie sauvegardée • {file}"));
+            }
+            Err(e) => self.save_notice(format!("Échec de sauvegarde : {e}")),
+        }
     }
     pub(crate) fn quick_load(&mut self) {
         self.request_load(&self.opts.saves.local().join(QUICK))
     }
-    fn prepare_load(&mut self, path: &Path) -> Result<()> {
+    fn read_save(&self, path: &Path) -> Result<Loaded> {
         let loaded = decode(bytes(path)?, &self.game_data)?;
         let s = &loaded.state;
         if !self.opts.esm.eq_ignore_ascii_case(&s.esm)
@@ -917,16 +1310,21 @@ impl App {
                 }
             }
         }
-        self.saves.pending = Some(loaded);
+        Ok(loaded)
+    }
+    fn prepare_load(&mut self, path: &Path) -> Result<()> {
+        self.saves.pending = Some(self.read_save(path)?);
         self.new_game = false;
         self.pressed.clear();
         Ok(())
     }
     pub(crate) fn request_load(&mut self, path: &Path) {
-        if let Err(e) = self.prepare_load(path) {
+        if let Err(e) = self.try_load(path) {
             self.save_notice(format!("Chargement impossible : {e}"));
-            return;
         }
+    }
+    fn try_load(&mut self, path: &Path) -> Result<()> {
+        self.prepare_load(path)?;
         self.saves.message = None;
         self.set_mouse_capture(false);
         self.menu.radio.tune(&mut self.audio, None);
@@ -934,6 +1332,7 @@ impl App {
         self.menu.pick_load_screen(&self.game_data);
         self.menu.go_to(Screen::Loading);
         self.load_pending = true;
+        Ok(())
     }
     pub(crate) fn startup_load(&mut self) -> Result<()> {
         if let Some(path) = self.opts.saves.load.take() {

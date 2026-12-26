@@ -368,13 +368,23 @@ la molette. Validez avec Entrée ou un clic. Échap ferme la liste.
 
 - **Échap → Sauvegarder la partie** crée un nouveau fichier après le réveil.
 - **F5** remplace la sauvegarde rapide REngine. **F9** la recharge immédiatement.
-- Le passage d'une porte avec changement de zone actualise la sauvegarde automatique.
+- Le moteur garde **trois sauvegardes automatiques**. Il sauvegarde après un changement
+  de zone par une porte, un voyage rapide, une attente ou un repos d'au moins une heure.
+  Certains scripts le demandent aussi. Il relit et vérifie la nouvelle partie avant
+  d'en remplacer une ancienne.
+- Si la dernière sauvegarde automatique affichée ne se charge plus, **Continuer**
+  propose les autres sauvegardes automatiques encore compatibles. Choisissez-en une
+  ou appuyez sur Échap pour annuler.
 
 Par défaut, le moteur cherche les `.fos` dans `Documents/My Games/FalloutNV/Saves`
 du dossier personnel. Sous Linux, si le dossier `Data` appartient à une installation
 Steam, **Charger** et **Continuer** lisent aussi les `.fos` de son profil Proton.
 Les parties natives `.reng` restent dans le sous-dossier `REngine` du dossier habituel,
-y compris `Rapide.reng` et `Auto.reng`. Utilisez `--save-dir` pour choisir un autre
+y compris `Rapide.reng`. Les noms `Auto.reng`, `Auto 2.reng` et `Auto 3.reng` désignent
+les emplacements habituels. Leur numéro ne donne pas leur ordre. Une partie préexistante
+sans numéro interne, même nommée `Auto.reng`, reste intacte. Le moteur choisit un autre
+nom libre pour faire tourner ses trois sauvegardes automatiques. Pour reprendre la
+dernière partie, choisissez **Continuer**. Utilisez `--save-dir` pour choisir un autre
 dossier ou limiter la recherche à ce dossier.
 Les parties natives gardent la fiche du personnage, la position, la caméra, l'horloge,
 l'inventaire, les objets ramassés, les quêtes et l'état de la machine de scripts.

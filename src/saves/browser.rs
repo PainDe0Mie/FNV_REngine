@@ -87,9 +87,7 @@ fn slots(config: &crate::Options) -> Vec<Slot> {
             let info = if ext == "fos" {
                 fos::info(&prefix).ok()
             } else {
-                prefix.strip_prefix(MAGIC).and_then(|mut data| {
-                    serde_json::from_slice(take_block(&mut data, 8192).ok()?).ok()
-                })
+                preview_info(&prefix)
             };
             if let Some(info) = info {
                 list.push(Slot {
@@ -101,7 +99,10 @@ fn slots(config: &crate::Options) -> Vec<Slot> {
             }
         }
     }
-    list.sort_by_key(|s| std::cmp::Reverse(s.modified));
+    // FAT et certains partages donnent la même date à plusieurs passages de porte.
+    list.sort_by(|a, b| b.modified.cmp(&a.modified)
+        .then_with(|| b.info.auto.cmp(&a.info.auto))
+        .then_with(|| a.path.cmp(&b.path)));
     list
 }
 
@@ -186,7 +187,7 @@ impl Browser {
                 "FOS"
             } else if s.path.ends_with(QUICK) {
                 "Rapide"
-            } else if s.path.ends_with(AUTO) {
+            } else if automatic::managed(&s.path, &s.info) {
                 "Auto"
             } else {
                 "REngine"
@@ -300,6 +301,9 @@ impl App {
             self.save_notice("Aucune sauvegarde compatible.".into());
             return;
         }
+        self.show_saves(slots);
+    }
+    fn show_saves(&mut self, slots: Vec<Slot>) {
         self.saves.browser = Some(Browser {
             slots,
             index: 0,
@@ -308,11 +312,28 @@ impl App {
         });
     }
     pub(crate) fn continue_game(&mut self) {
-        if let Some(slot) = slots(&self.opts).first() {
-            self.request_load(&slot.path)
-        } else {
-            self.save_notice("Aucune sauvegarde.".into())
+        let mut list = slots(&self.opts).into_iter();
+        let Some(first) = list.next() else {
+            self.save_notice("Aucune sauvegarde.".into());
+            return;
+        };
+        let Err(error) = self.try_load(&first.path) else { return };
+        // Le navigateur lit les aperçus seulement. Si le dernier état est devenu
+        // illisible, vérifier les autres autos avant de proposer une reprise.
+        // Le joueur choisit lui-même, y compris après une mort.
+        if automatic::managed(&first.path, &first.info) {
+            let backups: Vec<_> = list
+                .filter(|slot| automatic::managed(&slot.path, &slot.info))
+                .filter(|slot| self.read_save(&slot.path).is_ok())
+                .collect();
+            if !backups.is_empty() {
+                self.console.print(format!("Chargement impossible : {error}"));
+                self.show_saves(backups);
+                self.save_notice("Dernière auto indisponible. Choisissez une sauvegarde de secours.".into());
+                return;
+            }
         }
+        self.save_notice(format!("Chargement impossible : {error}"));
     }
     pub(crate) fn browser_key(&mut self, key: KeyCode) {
         match key {

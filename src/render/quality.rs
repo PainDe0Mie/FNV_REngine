@@ -184,13 +184,18 @@ fn carves(level: u8) -> bool {
 /// Relit un modèle et le met en pose comme au chargement. `None` si rien n'a changé.
 fn refine(vfs: &VirtualFileSystem, contents: &EsmContents, shelf: (&Recipe, Option<&Rigs>), tints: &face::SkinTints, order: &Order) -> Option<Refined> {
     let (recipe, rigs) = shelf;
-    let mut model = face::read_model(vfs, contents, &recipe.path, tints).ok()?;
+    let model = face::read_model(vfs, contents, &recipe.path, tints).ok()?;
+    refine_loaded(model, recipe, rigs, tints, order)
+}
+
+fn refine_loaded(mut model: nif::NifModel, recipe: &Recipe, rigs: Option<&Rigs>, tints: &face::SkinTints, order: &Order) -> Option<Refined> {
     let size = |part: usize| model.submeshes.get(part).map(|sub| sub.indices.len() as u32);
     let wants: Vec<&Want> = order.wants.iter()
-        // La version de près d'une roche ne change qu'en passant par le palier qui la taille.
-        .filter(|w| match w.origin.near {
-            true => w.origin.carved != carves(tints.detail),
-            false => size(w.origin.part as usize).is_some_and(|n| n != w.count),
+        .filter(|w| {
+            // Un pack rechargé peut fournir un modèle avec moins de pièces.
+            let Some(count) = size(w.origin.part as usize) else { return false };
+            // La version de près d'une roche ne change qu'en passant par le palier qui la taille.
+            if w.origin.near { w.origin.carved != carves(tints.detail) } else { count != w.count }
         })
         .collect();
     let bodies: HashSet<usize> =
@@ -463,6 +468,31 @@ impl Renderer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_reloaded_rock_can_lose_a_piece_when_switching_to_or_from_ultra() {
+        let recipe = Recipe { path: "rock.nif".into(), on_head: false, worn: false };
+        let mut tints = face::SkinTints::new(std::iter::empty());
+        let mut model = nif::NifModel::default();
+        model.submeshes.push(nif::NifSubMesh {
+            positions: vec![[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]],
+            indices: vec![0, 1, 2],
+            ..Default::default()
+        });
+        for (old, next) in [(2, 3), (3, 2)] {
+            let lot = |part, near| Want {
+                origin: Origin { model: 0, part, sway: Sway::None, near, carved: near && carves(old) },
+                count: 3,
+            };
+            // La seconde pièce a disparu. La première doit toujours changer de relief.
+            let mut order = Order { wants: vec![lot(1, true), lot(1, false)], ..Default::default() };
+            tints.detail = next;
+            assert!(refine_loaded(model.clone(), &recipe, None, &tints, &order).is_none());
+            order.wants.extend([lot(0, true), lot(0, false)]);
+            let result = refine_loaded(model.clone(), &recipe, None, &tints, &order).unwrap();
+            assert!(matches!(result.groups.as_slice(), [(0, true, ..)]));
+        }
+    }
 
     /// Tout arrive une fois, et lâcher le travail arrête ses fils sans rien bloquer.
     #[test]

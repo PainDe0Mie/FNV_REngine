@@ -38,6 +38,7 @@ pub(super) enum Context {
     Name,
     Creation,
     Trade,
+    Casino,
     Pipboy,
     Options,
 }
@@ -54,6 +55,7 @@ pub(super) struct Frame {
     pub aim: bool,
     pub turn_lock: bool,
     pub pin: Option<f32>,
+    pub bet: i32,
 }
 
 #[derive(Default)]
@@ -119,6 +121,8 @@ fn action(context: Context, pressed: u32) -> Option<KeyCode> {
         Name => &[(A | START, Enter), (B, Backspace), (X, Space), (Y, ShiftLeft)],
         Creation => &[(START | RB, Tab), (B, Escape), (A, Enter), (X, KeyR), (LB, Backspace)],
         Trade => &[(B | START, Escape), (A, Enter), (X, KeyA), (LB, PageUp), (RB, PageDown)],
+        // Les six boutons que nomment les menus du casino.
+        Casino => &[(A, KeyF), (Y, KeyW), (RT, KeyE), (LT, KeyQ), (X, KeyS), (B, KeyR), (START, Escape)],
         Pipboy => &[
             (B | START, Escape),
             (A, Enter),
@@ -285,6 +289,9 @@ impl Input {
                 frame.turn_lock = held & (A | RT) != 0;
             }
             _ => {
+                if context == Context::Casino {
+                    frame.bet = i32::from(held & RT != 0) - i32::from(held & LT != 0);
+                }
                 if context == Context::Pipboy {
                     frame.pan = right.map(|v| -v * 450. * dt);
                 }

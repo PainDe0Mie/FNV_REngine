@@ -29,6 +29,9 @@ pub mod stat {
     pub const SLAIN: u16 = 35;
     pub const DISMEMBERED: u16 = 36;
     pub const BARTERED: u16 = 39;
+    pub const ROULETTE: u16 = 40;
+    pub const BLACKJACK: u16 = 41;
+    pub const SLOTS: u16 = 42;
     pub const COUNT: u16 = 43;
 }
 

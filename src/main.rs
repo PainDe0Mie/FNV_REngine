@@ -72,6 +72,7 @@ mod company;
 mod arms;
 mod blast;
 mod breakage;
+mod gambling;
 mod gore;
 mod guide;
 mod corpses;
@@ -1755,6 +1756,8 @@ struct App {
     doormen: interact::Doormen,
     /// La serrure qu'on crochète, et ses modèles gardés pour la suivante.
     picking: Option<locks::Picking>,
+    gambling: Option<gambling::Seat>,
+    tables: gambling::Tables,
     lock_models: Option<locks::LockModels>,
     /// Le dernier message du HUD (« Stimpak ajouté. ») et l'instant où il est apparu.
     notice: Option<(String, Instant)>,
@@ -1876,6 +1879,8 @@ impl App {
             script_notices: game::hud::Notices::default(),
             doormen: Default::default(),
             picking: None,
+            gambling: None,
+            tables: Default::default(),
             lock_models: None,
             notice: None,
             menus_off: false,
@@ -2056,7 +2061,7 @@ impl App {
             dialog,
             message_box,
             name_entry,
-            machine: self.vigor.is_some() || self.mirror.is_some(),
+            machine: self.vigor.is_some() || self.mirror.is_some() || self.gambling.is_some(),
             choice: self.choice_view(),
             reflectron: self.reflectron_view(),
             ammo: if drawn { self.ammo_readout() } else { None },
@@ -2345,6 +2350,7 @@ impl App {
         self.menu.dropping = None;
         self.menu.hack = None;
         self.close_picking();
+        self.leave_table();
         self.doormen = Default::default();
         self.name_entry = None;
         self.seated = None;
@@ -3185,6 +3191,12 @@ impl App {
                     for row in rows {
                         self.reflectron_press(row);
                     }
+                }
+            }
+
+            Cmd::Casino(game, casino, keys) => {
+                if let Err(e) = self.gamble_from_console(game, &casino, &keys) {
+                    self.console.print(&e);
                 }
             }
 
@@ -4071,7 +4083,8 @@ impl App {
         }
         if matches!(self.menu.screen, Screen::Playing | Screen::Pause) && self.world_loaded {
             match code {
-                KeyCode::F5 => return self.quick_save(),
+                // Une mise en jeu ne s'enregistre pas : le jeu ne sauve pas non plus à une table.
+                KeyCode::F5 if self.gambling.is_none() => return self.quick_save(),
                 KeyCode::F9 => return self.quick_load(),
                 _ => {}
             }
@@ -4610,6 +4623,7 @@ impl App {
         if world {
             self.tick_fixtures(dt);
             self.tick_picking(dt);
+            self.tick_gambling(dt);
             self.tick_dialogue(dt);
             self.tick_vigor(dt);
             self.tick_reflectron(dt);

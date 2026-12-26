@@ -912,6 +912,10 @@ fn sequence_animation(idx: &BlockIndex, header: &NifHeader, sequence: &Sequence)
             if let Some(keys) = keys.map(|k| &k.scale.keys).filter(|k| !k.is_empty()) {
                 track.scale = Curve::Keys(keys.iter().map(|&(time, scale)| (time, [scale])).collect());
             }
+        } else if let Some(points) = idx.look_at_interpolators.get(&interpolator) {
+            let data = usize::try_from(*points).ok().and_then(|p| idx.point_interpolators.get(&p));
+            let keys = data.and_then(|&d| usize::try_from(d).ok()).and_then(|d| idx.pos_data.get(&d));
+            track.translation = keys.map_or(Curve::Silent, |keys| Curve::Keys(keys.clone()));
         } else if let Some(&(_, data)) = idx.float_interpolators.get(&interpolator) {
             let driver = usize::try_from(controller).ok().and_then(|c| idx.float_controllers.get(&c));
             let keys = usize::try_from(data).ok().and_then(|d| idx.float_data.get(&d));
@@ -2178,6 +2182,11 @@ struct BlockIndex {
     spline_data: HashMap<usize, Vec<i16>>,
     /// `NiPathInterpolator` : index -> (chemin `NiPosData`, courbe de pourcentage `NiFloatData`).
     path_interpolators: HashMap<usize, (i32, i32)>,
+    /// `NiLookAtInterpolator` : index -> le `NiPoint3Interpolator` qui déplace son nœud. Ce que vise
+    /// la caméra de la roulette est un autre nœud, qui a sa propre piste.
+    look_at_interpolators: HashMap<usize, i32>,
+    /// `NiPoint3Interpolator` : index -> ses `NiPosData`.
+    point_interpolators: HashMap<usize, i32>,
     /// `NiTransformData` : index -> (clés de translation, piste d'échelle).
     transform_data: HashMap<usize, TransformKeys>,
     /// `NiPosData` : index -> points de contrôle du chemin.
@@ -2513,6 +2522,15 @@ fn index_blocks(c: &mut Cursor, header: &NifHeader) -> BlockIndex {
             // mise en scène de la courbe, dont aucun ne change la trajectoire elle-même.
             if let (Ok(()), Ok(path), Ok(percent)) = (c.skip(16), c.read_i32(), c.read_i32()) {
                 idx.path_interpolators.insert(i, (path, percent));
+            }
+        } else if type_name == "NiLookAtInterpolator" {
+            // Drapeaux, cible et son nom, puis une pose de repos.
+            if let (Ok(()), Ok(points)) = (c.skip(42), c.read_i32()) {
+                idx.look_at_interpolators.insert(i, points);
+            }
+        } else if type_name == "NiPoint3Interpolator" {
+            if let (Ok(()), Ok(data)) = (c.skip(12), c.read_i32()) {
+                idx.point_interpolators.insert(i, data);
             }
         } else if type_name == "NiBSplineCompTransformInterpolator" {
             if let Some(spline) = parse_spline_interpolator(c) {

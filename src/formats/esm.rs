@@ -27,6 +27,7 @@ use std::sync::Arc;
 
 pub mod auras;
 pub mod combat_style;
+pub mod casino;
 pub mod commute;
 pub mod cover;
 pub mod dialogue;
@@ -1837,6 +1838,7 @@ pub struct EsmContents {
     pub stores: Arc<Stores>,
     /// Qui fait commerce, de quoi, et dans quel coffre.
     pub trade: trade::Trade,
+    pub casinos: HashMap<u32, casino::Casino>,
     /// Ce qui revient quand le joueur s'absente.
     pub renewal: Arc<renewal::Renewal>,
     /// Ce qui s'use, et avec quoi on le répare.
@@ -2673,6 +2675,9 @@ fn parse_sources(
 
         magic.read(sig, form_id, body);
         out.trade.read(sig, form_id, flags, body);
+        if sig == b"CSNO" {
+            out.casinos.extend(casino::Casino::read(body).map(|casino| (form_id, casino)));
+        }
         renewal.read(sig, form_id, body);
         out.durability.read(sig, form_id, body);
         out.challenges.read(sig, form_id, body);

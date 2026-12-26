@@ -21,6 +21,7 @@ use crate::render::ui::{self, Align, Color, DrawList, FontId, Rect};
 
 use super::character::Character;
 use super::hud::{Hud, HudState};
+use super::script::gambling::Game;
 use super::pipboy::{self, Carried, PipboyScreens};
 use super::talk::{DialogScreen, MessageScreen, NameScreen};
 use super::tile::draw::HotSpot;
@@ -165,6 +166,8 @@ pub struct Interface {
     wheel: Option<super::wheel::Panel>,
     rest: Option<super::rest::Panel>,
     lockpick: Option<super::lockpick::Panel>,
+    /// Le blackjack, les machines à sous, la roulette.
+    casino: [Option<super::casino::panel::Panel>; 3],
     hacking: Option<super::hacking::Panel>,
 }
 
@@ -190,6 +193,7 @@ impl Interface {
         let wheel = super::wheel::Panel::build(&mut tiles);
         let rest = super::rest::Panel::build(&mut tiles);
         let lockpick = super::lockpick::Panel::build(&mut tiles);
+        let casino = [Game::Blackjack, Game::Slots, Game::Roulette].map(|game| super::casino::panel::Panel::build(&mut tiles, game));
         let levelup = super::levelup::LevelScreen::build(&mut tiles);
         let hacking = super::hacking::Panel::build(&mut tiles);
         println!(
@@ -205,7 +209,7 @@ impl Interface {
             yes(traits.is_some()),
             yes(reflectron.is_some())
         );
-        Self { tiles, colors, start, loading, hud, vats, pipboy, dialog, message, name, tag_skills, traits, levelup, reflectron, terminal, container, barter, bench, mending, wheel, rest, lockpick, hacking }
+        Self { tiles, colors, start, loading, hud, vats, pipboy, dialog, message, name, tag_skills, traits, levelup, reflectron, terminal, container, barter, bench, mending, wheel, rest, lockpick, casino, hacking }
     }
 }
 
@@ -249,6 +253,7 @@ pub struct Menu {
     pipboy_hot: Vec<(Rect, pipboy::Hit)>,
     /// L'encart du crochetage en cours, et le terminal qu'on pirate.
     pub lockpick: Option<super::lockpick::View>,
+    pub casino: Option<(Game, super::casino::View)>,
     pub hack: Option<super::hacking::Hack>,
     pub levelup: Option<super::levelup::LevelView>,
     /// Onglet courant du Pip-Boy.
@@ -313,6 +318,7 @@ impl Menu {
             moment: ([19, 9, 2281], 9.5 / 24.0),
             pipboy_hot: Vec::new(),
             lockpick: None,
+            casino: None,
             hack: None,
             levelup: None,
             pipboy_tab: 0,
@@ -745,6 +751,12 @@ impl Menu {
                     return;
                 }
                 if let (Some(view), Some(panel), Some(data)) = (&self.lockpick, &interface.lockpick, carried) {
+                    self.talk_hot = panel.draw(tiles, list, &colors, data.contents, view);
+                    return;
+                }
+                if let (Some((game, view)), Some(data)) = (&self.casino, carried)
+                    && let Some(panel) = &interface.casino[*game as usize]
+                {
                     self.talk_hot = panel.draw(tiles, list, &colors, data.contents, view);
                     return;
                 }

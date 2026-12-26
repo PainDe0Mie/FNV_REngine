@@ -330,7 +330,10 @@ impl Machine {
         let path = piece.replaced.as_deref().or(piece.texture.as_deref());
         let texture = self.texture(renderer, vfs, path);
         let piece = &self.pieces[number];
-        let flags = if self.lit { piece.flags } else { piece.flags | shaders::MATERIAL_UNLIT };
+        // Sans éclairage, une lueur propre n'a rien à ajouter ; et sans sa force, que cette instance ne
+        // porte pas, elle noircirait la pièce.
+        let screen = (piece.flags & !shaders::MATERIAL_GLOW) | shaders::MATERIAL_UNLIT;
+        let flags = if self.lit { piece.flags } else { screen };
         let instance =
             shaders::create_instance_raw(position, [0.0, 0.0, yaw], 1.0, piece.alpha_threshold, flags);
         renderer.fill_cast_slot(

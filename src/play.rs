@@ -192,6 +192,7 @@ impl App {
             || self.menu.rest.is_some()
             || self.menu.hack.is_some()
             || self.picking.is_some()
+            || self.gambling.is_some()
             || self.name_entry.is_some()
             || self.vigor.is_some()
             || self.choice.is_some()
@@ -207,6 +208,7 @@ impl App {
         self.choice = None;
         self.levelup = None;
         self.close_picking();
+        self.leave_table();
         if let Some(mut mirror) = self.mirror.take() && let Some(r) = &mut self.renderer {
             mirror.parts.hide(r);
             r.set_field_of_view(mirror.camera.3);
@@ -273,6 +275,7 @@ impl App {
             Effect::Trade(who) => self.trade_with(who),
             Effect::Open(menu) => self.open_menu(menu),
             Effect::Barter { merchant, favour } => self.open_barter(merchant, favour as f32),
+            Effect::Gamble(table) => self.sit_at(table),
             Effect::Gesture { who, idle } => {
                 if !self.act(who, idle, true) {
                     println!("[Geste] {who:08X} ne peut pas jouer {idle:08X} : hors de scène, ou séquence absente.");
@@ -932,7 +935,7 @@ impl App {
 
     /// Une touche, tant que la parole tient le jeu. Rend `true` si elle a servi.
     pub(crate) fn talk_key(&mut self, code: KeyCode) -> bool {
-        if self.exchange_key(code) || self.wheel_key(code) || self.rest_key(code) || self.barter_key(code) || self.bench_key(code) || self.mending_key(code) || self.picking_key(code) || self.hacking_key(code) {
+        if self.exchange_key(code) || self.wheel_key(code) || self.rest_key(code) || self.barter_key(code) || self.bench_key(code) || self.mending_key(code) || self.picking_key(code) || self.gambling_key(code) || self.hacking_key(code) {
             return true;
         }
         if let Some(reader) = &mut self.menu.terminal {
@@ -1023,7 +1026,7 @@ impl App {
 
     /// Un clic sur un menu de la parole ou pour passer une phrase au réveil.
     pub(crate) fn talk_click(&mut self) -> bool {
-        if self.level_click() || self.wheel_click() || self.rest_click() || self.exchange_click() || self.barter_click() || self.bench_click() || self.mending_click() || self.picking_click() || self.hacking_click() {
+        if self.level_click() || self.wheel_click() || self.rest_click() || self.exchange_click() || self.barter_click() || self.bench_click() || self.mending_click() || self.picking_click() || self.gambling_click() || self.hacking_click() {
             return true;
         }
         if self.menu.terminal.is_some() {
@@ -1091,7 +1094,7 @@ impl App {
         if self.mirror.is_some() {
             return self.reflectron_hover();
         }
-        if self.wheel_hover() || self.vigor.is_some() || self.level_hover() || self.picking_hover() || self.hacking_hover() || self.mending_hover() {
+        if self.wheel_hover() || self.vigor.is_some() || self.level_hover() || self.picking_hover() || self.gambling_hover() || self.hacking_hover() || self.mending_hover() {
             return;
         }
         let Some(index) = self.menu.talk_at(self.cursor) else { return };

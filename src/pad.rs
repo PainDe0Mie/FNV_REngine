@@ -92,6 +92,11 @@ impl Pad {
         (self.frame.pin, self.frame.turn_lock)
     }
 
+    /// Une gâchette tenue à une table de casino : `1` monte la mise, `-1` la baisse.
+    pub fn bet(&self) -> i32 {
+        self.frame.bet
+    }
+
     pub fn firing(&self) -> bool {
         self.frame.fire
     }
@@ -115,6 +120,8 @@ impl App {
             Context::Name
         } else if self.picking.is_some() {
             Context::Lock
+        } else if self.gambling.is_some() && self.message_box.is_none() {
+            Context::Casino
         } else if self.choice.is_some() || self.levelup.is_some() || self.mirror.is_some() || self.vigor.is_some() {
             Context::Creation
         } else if self.menu.barter.is_some() || self.menu.exchange.is_some() {
@@ -196,6 +203,10 @@ impl App {
                     );
                 }
                 Context::Options => self.option_key(key, false),
+                Context::Casino => {
+                    let key = self.table_button(key);
+                    self.key_pressed(key, event_loop);
+                }
                 _ => self.key_pressed(key, event_loop),
             }
             if self.loading.is_some() || event_loop.exiting() || self.pad_context() != context {

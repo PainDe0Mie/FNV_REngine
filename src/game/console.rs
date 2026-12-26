@@ -206,6 +206,8 @@ pub enum Cmd {
     /// Ouvrir le testeur de VIGUEUR, sur une page donnée : 0 l'accueil, 1 à 7 les attributs,
     /// 8 la revue. Ce que fait `ShowLoveTesterMenu`, sans attendre Doc Mitchell.
     Vigueur(usize),
+    /// S'asseoir à une table d'un casino, puis y jouer ces touches.
+    Casino(super::script::gambling::Game, String, String),
     /// Ouvrir l'écran des compétences marquées, ce que fait `ShowTagSkillsMenu` chez Doc.
     Competences,
     /// Ouvrir l'écran des traits, ce que fait `ShowTraitMenu` chez Doc.
@@ -375,6 +377,18 @@ pub fn parse(line: &str) -> Result<Cmd, String> {
             })
             .collect::<Result<Vec<_>, _>>()
             .map(Cmd::Reflectron),
+
+        "casino" => {
+            use super::script::gambling::Game;
+            let game = match args.first().map(|raw| raw.to_lowercase()).as_deref() {
+                Some("blackjack") => Game::Blackjack,
+                Some("machine") => Game::Slots,
+                Some("roulette") => Game::Roulette,
+                _ => return Err("casino blackjack|machine|roulette [casino] [touches]".to_string()),
+            };
+            let word = |rank: usize, usual: &str| args.get(rank).map_or(usual, |raw| raw).to_string();
+            Ok(Cmd::Casino(game, word(1, "thetops"), word(2, "")))
+        }
 
         "vigueur" | "special" | "showlovetestermenu" => match args.first() {
             None => Ok(Cmd::Vigueur(0)),
@@ -748,6 +762,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("playgroup [groupe]", "faire jouer un groupe (forward, fastleft, turnright…) aux habitants ici"),
     ("capture", "enregistrer screenshot.png"),
     ("talk <réf> [sujet]", "engager la conversation (ex. DocMitchellREF), sur un sujet au choix"),
+    ("casino <jeu> [casino]", "s'asseoir à une table : blackjack, machine ou roulette"),
     ("vigueur [page]", "ouvrir le testeur S.P.E.C.I.A.L. (page 0 à 8)"),
     ("competences", "choisir les trois compétences marquées"),
     ("traits", "choisir jusqu'à deux traits"),

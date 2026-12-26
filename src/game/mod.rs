@@ -14,6 +14,7 @@ pub mod wheel;
 pub mod gesture;
 pub mod handling;
 pub mod character;
+pub mod casino;
 pub mod chargen;
 pub mod collision;
 pub mod rays;

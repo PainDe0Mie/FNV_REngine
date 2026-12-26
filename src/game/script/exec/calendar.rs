@@ -115,6 +115,9 @@ impl Machine {
         self.calendar.asleep = asleep;
         self.calendar.woken = false;
         self.tick_body(seconds);
+        if asleep {
+            self.sleep_off(1.0);
+        }
         if bed != 0 {
             self.menu_mode(bed, REST_MENU, self.player_form);
         }
@@ -131,12 +134,19 @@ impl Machine {
         self.tick_body(seconds);
     }
 
-    /// Une bonne nuit rend toute la santé, et remet les membres d'aplomb.
+    /// Le joueur dort-il en ce moment ?
+    pub(super) fn sleeps(&self) -> bool {
+        self.calendar.asleep
+    }
+
+    /// Une bonne nuit rend toute la santé, et remet les membres d'aplomb sauf en mode Hardcore.
     pub fn rested(&mut self) {
         if let Some(max) = self.max_health(self.player_form) {
             self.change(body::HEALTH, max);
         }
-        self.restore_limbs(f32::MAX);
+        if !self.player.hardcore {
+            self.restore_limbs(f32::MAX);
+        }
         self.refresh_body();
     }
 

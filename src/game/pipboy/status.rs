@@ -1,16 +1,21 @@
 //! La page « État » de « Stats » : ses sous-pages, que des boutons ouvrent à gauche de l'écran.
 //!
 //! `stats_menu.xml` les range dans `stats_status_container`, dont le trait `user0` dit laquelle se
-//! montre : l'état des membres, les radiations, les effets en cours. Une aiguille lit `user1` (les
-//! radiations) sur `user2` ; le code n'a que les nombres, le malaise du moment et la liste des effets à
-//! fournir. Les flèches passent d'une sous-page à l'autre : c'est la « ligne choisie » de cette page.
+//! montre : l'état des membres, les radiations, les effets en cours, et en mode Hardcore la soif, la faim
+//! et le sommeil. Une aiguille lit `user1` (les radiations) sur `user2` ; le code n'a que les nombres, le
+//! malaise du moment et la liste des effets à fournir. Les flèches passent d'une sous-page à l'autre :
+//! c'est la « ligne choisie » de cette page.
 
 use super::{Carried, List, Row, TileId, Tiles};
 use crate::formats::esm::EsmContents;
-use crate::game::script::{ailment, felt::RADS};
+use crate::game::script::{ailment, felt};
 
 /// Les boutons, dans l'ordre de `user0`.
-pub(super) const MODES: [&str; 3] = ["stats_cnd_button", "stats_rad_button", "stats_eff_button"];
+pub(super) const MODES: [&str; 6] = [
+    "stats_cnd_button", "stats_rad_button", "stats_eff_button", "stats_h20_button", "stats_fod_button", "stats_slp_button",
+];
+/// Les premiers suffisent hors du mode Hardcore.
+const USUAL: usize = 3;
 pub const CONDITION: usize = 0;
 pub const RADIATION: usize = 1;
 const EFFECTS: usize = 2;
@@ -26,12 +31,17 @@ struct Gauge {
     bracket: &'static str,
 }
 
-const GAUGES: [Gauge; 1] =
-    [Gauge { mode: RADIATION, code: RADS, value: "user1", label: "_rads", bracket: "stats_rad_effects_bracket" }];
+const GAUGES: [Gauge; 4] = [
+    Gauge { mode: RADIATION, code: felt::RADS, value: "user1", label: "_rads", bracket: "stats_rad_effects_bracket" },
+    Gauge { mode: 3, code: felt::THIRST, value: "user11", label: "_h20", bracket: "stats_h20_effects_bracket" },
+    Gauge { mode: 4, code: felt::HUNGER, value: "user12", label: "_hunger", bracket: "stats_hunger_effects_bracket" },
+    Gauge { mode: 5, code: felt::SLEEP, value: "user13", label: "_sleep", bracket: "stats_sleep_effects_bracket" },
+];
 
 pub(super) struct Status {
     root: TileId,
     container: TileId,
+    buttons: [Option<TileId>; MODES.len()],
     effects: Option<List>,
     /// Ce que chaque crochet montre, et ses tuiles.
     pinned: [(u32, Vec<TileId>); GAUGES.len()],
@@ -44,6 +54,7 @@ impl Status {
         Some(Self {
             root,
             container,
+            buttons: MODES.map(|name| tiles.find(root, name)),
             effects: List::find(tiles, root, "stats_effects_container", "stats_effects_template"),
             pinned: Default::default(),
         })
@@ -57,9 +68,15 @@ impl Status {
 
     /// Montre la sous-page `mode`. Rend leur nombre.
     pub(super) fn update(&mut self, tiles: &mut Tiles, mode: usize, esm: &EsmContents, carried: Option<&Carried>) -> usize {
-        let mode = mode.min(MODES.len() - 1);
+        let modes = if carried.is_some_and(|c| c.player.hardcore) { MODES.len() } else { USUAL };
+        let mode = mode.min(modes - 1);
         tiles.set(self.container, "user0", mode);
-        let Some(carried) = carried else { return MODES.len() };
+        for (rank, &button) in self.buttons.iter().enumerate() {
+            if let Some(button) = button {
+                tiles.set(button, "visible", rank < modes);
+            }
+        }
+        let Some(carried) = carried else { return modes };
         for (gauge, pinned) in GAUGES.iter().zip(&mut self.pinned) {
             let value = carried.player.values.get(&gauge.code).copied().unwrap_or(0.0);
             tiles.set(self.root, gauge.value, value.floor());
@@ -75,7 +92,7 @@ impl Status {
             list.fill(tiles, &effect_rows(carried), 0);
             list.dim(tiles);
         }
-        MODES.len()
+        modes
     }
 }
 

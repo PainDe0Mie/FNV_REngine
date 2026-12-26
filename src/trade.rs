@@ -50,6 +50,7 @@ impl App {
             _ => machine.state_held(chest, item),
         };
         barter.refresh(&self.scene.contents, &bag, &content, &player.worn, money, &state);
+        barter.weigh(|item| self.scene.contents.items.get(&item).map_or(0.0, |i| player.weight_of(i)));
     }
 
     /// Une touche pendant un troc. Rend `true` si un marchand tient boutique.

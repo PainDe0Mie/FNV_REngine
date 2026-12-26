@@ -2004,7 +2004,7 @@ impl App {
             verb: target.verb.clone(),
             name: target.name.clone(),
             count: target.count,
-            stats: self.scene.contents.items.get(&target.item).map(|item| (item.weight, item.value)),
+            stats: self.scene.contents.items.get(&target.item).map(|item| (self.scene.machine.player().weight_of(item), item.value)),
             crime: target.crime,
         });
         // Un message reste trois secondes, puis s'efface en une.
@@ -2044,6 +2044,7 @@ impl App {
             stealth: self.stealth_label(),
             air: self.air(),
             geiger: self.scene.machine.geiger(),
+            hardships: self.scene.machine.hardships(),
             scope: self.scope_in_view(),
             weapon_condition: drawn.then(|| self.scene.machine.condition(self.scene.machine.player().weapon).unwrap_or(1.0)),
             prompt,
@@ -2109,6 +2110,7 @@ impl App {
         let Some(renderer) = self.renderer.as_mut() else { return };
         // Un pilote peut refuser FSR 3 à la première image, après la création du menu.
         if self.menu.options.active() {
+            self.menu.options.hardcore = self.world_loaded.then(|| self.scene.machine.player().hardcore);
             self.menu.options.no_fsr3 = !renderer.fsr3_available();
         }
         // La partie reste en pause pendant la consultation. On ne reprojette les lieux
@@ -2600,6 +2602,19 @@ impl App {
                     Ok(()) => self.apply_script_effects(),
                     Err(message) => self.console.print(message),
                 }
+            }
+            Cmd::Hardcore(on) => {
+                self.scene.machine.set_hardcore(on);
+                self.apply_script_effects();
+                self.console.print(format!("Mode Hardcore {}.", if on { "activé" } else { "désactivé" }));
+            }
+            Cmd::Membre(code @ (54 | 73..=75), value) => {
+                let machine = &mut self.scene.machine;
+                if let Some(n) = value {
+                    machine.set_actor_value(code, n);
+                }
+                let now = machine.player().values.get(&code).copied().unwrap_or(0.0);
+                self.console.print(format!("{} : {now:.0} sur 1000.", self.game_data.value_label(code).0));
             }
             Cmd::Membre(code, value) => {
                 let machine = &mut self.scene.machine;

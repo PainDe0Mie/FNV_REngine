@@ -41,6 +41,7 @@ mod party;
 mod slumber;
 mod calendar;
 pub mod feats;
+mod hardcore;
 mod stagecraft;
 mod renewal;
 pub mod strays;
@@ -354,6 +355,9 @@ pub struct PlayerState {
     /// Les capacités permanentes (`SPEL`) qu'un script lui a données.
     #[serde(default)]
     pub spells: Vec<u32>,
+    /// Le mode Hardcore ; voir `exec::hardcore`.
+    #[serde(default)]
+    pub hardcore: bool,
     /// Ses dépendances, par capacité de manque (`SPEL`).
     #[serde(default)]
     pub addictions: std::collections::BTreeMap<u32, Addiction>,
@@ -1788,7 +1792,7 @@ impl Machine {
             | Func::AddScriptPackage | Func::RemoveScriptPackage | Func::IsCurrentFurnitureRef
             | Func::IsTalking | Func::IsPlayerTagSkill | Func::GetIsSex | Func::SexChange
             | Func::GetPlayerName | Func::ShowRaceMenu | Func::ShowLoveTesterMenu
-            | Func::SetTagSkills | Func::ShowTraitMenu | Func::SetHardcore | Func::HasPerk
+            | Func::SetTagSkills | Func::ShowTraitMenu | Func::SetHardcore | Func::IsHardcore | Func::HasPerk
             | Func::PlayIdle | Func::Look | Func::StopLook => {
                 self.call_talk(func, on, values, raw, context)
             }

@@ -150,9 +150,15 @@ impl App {
         let mouse = options.controls.current;
         let display = options.display.current;
         let editing = options.editing();
+        options.hardcore = self.world_loaded.then(|| self.scene.machine.player().hardcore);
+        let hardcore = options.hardcore;
         let preset = options.choosing_preset() && matches!(input, Input::Select | Input::Adjust(_));
         let restore = options.graphics_defaults(input);
         options.input(input);
+        if let Some(on) = options.hardcore.filter(|_| options.hardcore != hardcore) {
+            self.scene.machine.set_hardcore(on);
+            self.audio.play_interface("uimenuprevnext");
+        }
         let changed = options.volumes.current != previous;
         if changed {
             self.audio.set_levels(options.volumes.current);

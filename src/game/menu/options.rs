@@ -76,7 +76,7 @@ impl Section {
             ],
             Image => &[Tint, Effect(Fx::Exposure), Effect(Fx::Bloom)],
             Distance => &[Grass, Clouds, Effect(Fx::Sky), Effect(Fx::Wind), Windows],
-            Gameplay => &[Lively, WeaponMotion, BodyMotion, HitMotion, Feet, Dismemberment],
+            Gameplay => &[Lively, WeaponMotion, BodyMotion, HitMotion, Feet, Hardcore, Dismemberment],
         }
     }
 }
@@ -115,6 +115,8 @@ enum Field {
     BodyMotion,
     HitMotion,
     Feet,
+    /// Le seul réglage qui appartient à la partie et non au joueur.
+    Hardcore,
     Dismemberment,
 }
 
@@ -175,6 +177,7 @@ impl Field {
             Self::BodyMotion => ("sBodyMotion", "Élan des corps"),
             Self::HitMotion => ("sHitReaction", "Réaction aux coups"),
             Self::Feet => ("sFootPlacement", "Appui des pieds"),
+            Self::Hardcore => ("sHardcore", "Mode Hardcore"),
             Self::Dismemberment => ("sDismembermentMode", "Démembrement"),
         };
         let row = Row::new(esm.text(key, fallback));
@@ -235,6 +238,8 @@ pub struct Options {
     pub display: Profile<crate::game::display::Display>,
     pub no_rays: bool,
     pub no_fsr3: bool,
+    /// Le mode Hardcore de la partie en cours, s'il y en a une.
+    pub hardcore: Option<bool>,
     pub(super) has_choices: bool,
     page: Page,
     /// La même page Environnement s'ouvre depuis le sommaire ou depuis la liste principale.
@@ -344,6 +349,7 @@ impl Options {
     fn locked(&self, field: Field) -> bool {
         match field {
             Field::Rays => self.no_rays,
+            Field::Hardcore => self.hardcore.is_none(),
             Field::Smooth => !self.no_fsr3 && self.display.current.scale.upscaler() == Upscaler::Fsr3,
             _ => false,
         }
@@ -436,6 +442,7 @@ impl Options {
             Some(Field::Tint) => self.display.current.tint = toggle(self.display.current.tint),
             Some(Field::Lively) => self.display.current.lively = toggle(self.display.current.lively),
             Some(Field::Feet) => self.display.current.feet = toggle(self.display.current.feet),
+            Some(Field::Hardcore) => self.hardcore = self.hardcore.map(toggle),
             Some(Field::Dismemberment) => self.display.current.dismemberment.adjust(step),
             Some(field @ (Field::WeaponMotion | Field::BodyMotion | Field::HitMotion)) => {
                 crate::game::display::Display::adjust_motion(field.motion(&mut self.display.current), step);
@@ -1020,7 +1027,7 @@ impl Panel {
                         tiles.set(row, "user0", state.pad_name.unwrap_or("Aucune"));
                         1
                     }
-                    item @ (Field::InvertY | Field::ToggleAim | Field::Adaptive | Field::Vsync | Field::Windows | Field::Smooth | Field::Tint | Field::Lively | Field::Feet | Field::Clouds | Field::Relief) => {
+                    item @ (Field::InvertY | Field::ToggleAim | Field::Adaptive | Field::Vsync | Field::Windows | Field::Smooth | Field::Tint | Field::Lively | Field::Feet | Field::Clouds | Field::Relief | Field::Hardcore) => {
                         let on = match item {
                             Field::InvertY => state.controls.current.invert_y,
                             Field::Adaptive => state.controls.current.pad.adaptive,
@@ -1030,6 +1037,7 @@ impl Panel {
                             Field::Tint => state.display.current.tint,
                             Field::Lively => state.display.current.lively,
                             Field::Feet => state.display.current.feet,
+                            Field::Hardcore => state.hardcore.unwrap_or(false),
                             Field::Clouds => state.display.current.clouds,
                             Field::Relief => state.display.current.relief,
                             _ => state.display.current.vsync,

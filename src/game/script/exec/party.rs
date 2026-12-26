@@ -1,8 +1,8 @@
 //! Les compagnons du joueur : contre qui ils se battent, et ce qui les retient de mourir.
 //!
 //! `SetPlayerTeammate` dit qui en est (31 appels). Le reste vient des règles du jeu : un compagnon prend
-//! part aux combats du joueur, ne rend pas les coups qu'il reçoit de lui, et hors du mode Hardcore il ne
-//! meurt pas — il tombe, et se relève une fois le danger passé.
+//! part aux combats du joueur, ne rend pas les coups qu'il reçoit de lui, et hors du mode Hardcore
+//! ([`super::hardcore`]) il ne meurt pas — il tombe, et se relève une fois le danger passé.
 
 use super::Machine;
 

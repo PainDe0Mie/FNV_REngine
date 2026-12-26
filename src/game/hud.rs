@@ -186,6 +186,8 @@ pub struct HudState {
     pub air: Option<f32>,
     /// Le compteur de radiations.
     pub geiger: super::script::Geiger,
+    /// Les maux du mode Hardcore ; voir `Machine::hardships`.
+    pub hardships: [bool; 5],
     /// La lunette devant l'œil.
     pub scope: Option<std::sync::Arc<crate::sights::Scope>>,
 }
@@ -211,6 +213,7 @@ pub struct Hud {
     info: Option<Info>,
     messages: Option<Messages>,
     radiation: Option<survival::Meter>,
+    hardships: Option<survival::Hardships>,
     reminder: Option<Panel>,
     subtitles: Option<(TileId, Option<TileId>)>,
     /// Le cadre de la discrétion et son texte.
@@ -261,7 +264,7 @@ const TICK_WIDTH: f32 = 8.0;
 const SNEAK_WIDTH: f32 = 356.0;
 
 /// Les blocs du HUD que le moteur laisse cachés : voir [`Hud::build`].
-const HIDDEN: [&str; 10] = [
+const HIDDEN: [&str; 9] = [
     "BreathMeter",
     "Hokeys",
     "Explosive_positioning_rect",
@@ -271,7 +274,6 @@ const HIDDEN: [&str; 10] = [
     "DDTIconEnemy",
     "DDTIconEnemyAP",
     "AmmoTypeLabel",
-    "HardcoreMode",
 ];
 
 impl Hud {
@@ -400,7 +402,11 @@ impl Hud {
 
         let reminder = Panel::build(tiles, root);
         let radiation = survival::Meter::build(tiles, root, esm);
-        Self { root, panels, weapon, health, action_points, ammo, compass, reticle_rect, reticle, info, messages, radiation, reminder, subtitles, sneak }
+        let hardships = survival::Hardships::build(tiles, root);
+        Self {
+            root, panels, weapon, health, action_points, ammo, compass, reticle_rect, reticle, info, messages, radiation, hardships,
+            reminder, subtitles, sneak,
+        }
     }
 
     fn gauge(tiles: &mut Tiles, rect: TileId, bracket: &str, label: &str, right: bool) -> Gauge {
@@ -446,6 +452,9 @@ impl Hud {
             Self::fill(tiles, gauge, state.action_points);
             if let Some(panel) = &self.weapon {
                 panel.update(tiles, state.weapon_condition, x, bottom);
+            }
+            if let Some(codes) = &self.hardships {
+                codes.update(tiles, state, x, bottom);
             }
         }
         self.panels.update(tiles, state, margin, bottom);
@@ -661,6 +670,7 @@ mod tests {
                 health: [100., 100.], action_points: [50., 100.],
                 xp: Some(gain), weapon_condition: Some(0.5), ammo: Some("1/41".into()),
                 geiger: super::super::script::Geiger { level: 500., rate: 0.4, alpha: 1., fading: false },
+                hardships: [true, false, true, false, false],
                 prompt: Some(Prompt { name: "Porte".into(), verb: "Fermer".into(), count: 1, stats: None, crime: false }),
                 enemy: Some(Enemy { name: "Poudrier".into(), aimed: true, health: 0.25, alpha: 1. }),
                 ..Default::default()
@@ -685,12 +695,15 @@ mod tests {
                 assert_eq!(t.get(tile("XPAmount"), "string").text(), "+30");
                 assert_eq!(t.get(tile("radiation_text_value"), "string").text(), "+1");
                 assert_eq!(t.get(tile("radiation_text"), "string").text(), "RAD");
+                assert!(t.get(tile("Dehydration"), "visible").truthy() && !t.get(tile("Hunger"), "visible").truthy());
+                let (left, right) = (tile("Dehydration"), tile("Sleep"));
+                assert!(t.num(left, "x") < t.num(right, "x") - t.num(right, "width"), "sans se toucher");
                 assert!((t.num(tile("radiation_pointer"), "x") - 199.85).abs() < 0.1, "au milieu de l'échelle");
                 let info = hud.info.as_ref().unwrap();
                 assert!(t.num(info.button.unwrap(), "y") < t.num(info.name.unwrap(), "y"));
                 assert_eq!(t.num(hud.reticle.unwrap(), "systemcolor"), HUD_ALT);
                 hud.update(&mut t, &HudState::default());
-                for name in ["EnemyHealth", "XPMeter", "Region_Location", "CNDArrows", "Info", "RadiationMeter"] {
+                for name in ["EnemyHealth", "XPMeter", "Region_Location", "CNDArrows", "Info", "RadiationMeter", "HardcoreMode"] {
                     assert!(!t.get(t.find(hud.root, name).unwrap(), "visible").truthy(), "{name}");
                 }
             }

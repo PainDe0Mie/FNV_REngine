@@ -519,6 +519,8 @@ impl App {
             _ => machine.state_held(chest, item),
         };
         exchange.refresh(&self.scene.contents, bag, &content, &state);
+        let player = machine.player();
+        exchange.weigh(|item| self.scene.contents.items.get(&item).map_or(0.0, |i| player.weight_of(i)));
     }
 
     /// Une touche pendant un échange. Rend `true` si un coffre est ouvert.
@@ -622,7 +624,8 @@ impl App {
     fn overburdened(&mut self, exchange: &Exchange, item: u32, count: i32) -> bool {
         let Some(limit) = exchange.limit else { return false };
         let contents = self.scene.contents.clone();
-        let weight = |item: u32| contents.items.get(&item).map_or(0.0, |i| i.weight);
+        let player = self.scene.machine.player().clone();
+        let weight = |item: u32| contents.items.get(&item).map_or(0.0, |i| player.weight_of(i));
         let content = self.scene.machine.content(exchange.form, &exchange.stock);
         let carried: f32 = content.iter().map(|(&item, &n)| weight(item) * n as f32).sum();
         let added = weight(item) * count as f32;

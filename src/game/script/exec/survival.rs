@@ -1,10 +1,11 @@
 //! La survie : ce qui s'accumule dans le corps du joueur, et ce que ça lui coûte.
 //!
-//! Les radiations vont de 0 à 1000. Tous les 200 points, le plugin a une capacité qui affaiblit :
-//! `radiation200` à `radiation800`, puis `radiation1000`, qui tue. On les applique telles quelles ;
-//! seuls les seuils sont à l'exécutable, et leurs noms les donnent.
+//! Les radiations vont de 0 à 1000, comme la soif, la faim et le manque de sommeil du mode Hardcore
+//! ([`super::hardcore`]). Tous les 200 points, le plugin a une capacité qui affaiblit : `radiation200` à
+//! `radiation800`, puis `radiation1000`, qui tue. On les applique telles quelles ; seuls les seuils sont
+//! à l'exécutable, et leurs noms les donnent.
 //!
-//! D'où elles viennent, hors de ce qu'on avale (voir [`super::body`]) :
+//! D'où viennent les radiations, hors de ce qu'on avale (voir [`super::body`]) :
 //!
 //! - les repères du plugin ([`Marker`]) et ce que laissent certaines explosions, par seconde ;
 //! - l'eau où l'on marche ou nage : `fWadeRadiationDamageMult` et `fSwimRadiationDamageMult` (0,1) de ce
@@ -21,6 +22,9 @@ use crate::formats::esm::radiation::Marker;
 /// Les numéros des caractéristiques où un mal s'accumule, de 0 à 1000.
 pub mod felt {
     pub const RADS: u32 = 54;
+    pub const THIRST: u32 = 73;
+    pub const HUNGER: u32 = 74;
+    pub const SLEEP: u32 = 75;
 }
 use felt::RADS;
 
@@ -37,7 +41,12 @@ struct Ill {
     texts: &'static str,
 }
 
-const ILLS: [Ill; 1] = [Ill { code: RADS, spells: "radiation", texts: "sRadiation" }];
+const ILLS: [Ill; 4] = [
+    Ill { code: RADS, spells: "radiation", texts: "sRadiation" },
+    Ill { code: felt::THIRST, spells: "dehydration", texts: "sDehydration" },
+    Ill { code: felt::HUNGER, spells: "starvation", texts: "sHunger" },
+    Ill { code: felt::SLEEP, spells: "sleepdeprivation", texts: "sSleepDeprevation" },
+];
 
 /// Ce que le jeu dit quand un palier est franchi.
 #[derive(Default)]
@@ -69,8 +78,11 @@ pub struct Geiger {
     pub fading: bool,
 }
 
-/// Le palier d'un mal, de 0 à 5.
+/// Le palier d'un mal, de 0 à 5. Les besoins ne comptent qu'en mode Hardcore.
 fn stage(player: &PlayerState, code: u32) -> usize {
+    if code != RADS && !player.hardcore {
+        return 0;
+    }
     let value = player.values.get(&code).copied().unwrap_or(0.0);
     ((value / STEP).floor().max(0.0) as usize).min(DEADLY)
 }
@@ -161,8 +173,13 @@ impl Exposure {
     pub(super) fn forget(&mut self) {
         self.clouds.clear();
         self.bath = None;
-        self.told = Default::default();
         self.meter = Default::default();
+        self.forget_stages();
+    }
+
+    /// Les paliers du moment ne sont plus une nouvelle.
+    pub(super) fn forget_stages(&mut self) {
+        self.told = Default::default();
     }
 }
 
@@ -171,6 +188,10 @@ fn distance(a: [f32; 3], b: [f32; 3]) -> f32 {
 }
 
 impl Machine {
+    pub(super) fn stage_of(&self, code: u32) -> usize {
+        stage(&self.player, code)
+    }
+
     /// Les capacités des paliers atteints, qui affaiblissent le joueur tant qu'il y reste.
     pub(super) fn ailments(&self) -> impl Iterator<Item = u32> + '_ {
         ILLS.iter().enumerate().filter_map(|(ill, i)| {
@@ -249,6 +270,7 @@ impl Machine {
         self.exposure.clouds.retain(|cloud| cloud.left > 0.0);
         let rads = self.player_rads();
         self.exposure.meter.read(rads, ambient, dt);
+        self.tick_needs(dt);
         self.tell_stages();
     }
 

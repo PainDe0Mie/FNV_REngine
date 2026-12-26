@@ -77,6 +77,11 @@ impl Exchange {
         }
     }
 
+    /// Corrige les poids affichés : les munitions ne pèsent qu'en mode Hardcore.
+    pub fn weigh(&mut self, weight: impl Fn(u32) -> f32) {
+        self.sides.iter_mut().flatten().for_each(|line| line.weight = weight(line.form));
+    }
+
     /// Relit les deux colonnes. La sélection reste sur son rang : vider un coffre ligne à ligne ne
     /// demande que d'appuyer plusieurs fois.
     ///

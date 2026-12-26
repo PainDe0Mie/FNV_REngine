@@ -122,7 +122,7 @@ impl Carried<'_> {
         self.player
             .inventory
             .iter()
-            .filter_map(|(form, &count)| Some(self.contents.items.get(form)?.weight * count as f32))
+            .filter_map(|(form, &count)| Some(self.player.weight_of(self.contents.items.get(form)?) * count as f32))
             // Un sac vide pesait « -0 ».
             .fold(0.0, |total, weight| total + weight)
     }
@@ -145,7 +145,7 @@ impl Carried<'_> {
                     form,
                     name: self.name(form),
                     count,
-                    weight: item.map_or(0.0, |i| i.weight),
+                    weight: item.map_or(0.0, |i| self.player.weight_of(i)),
                     value: item.map_or(0, |i| i.value),
                     condition: None,
                 }.in_state(self.condition(form)))
@@ -1545,7 +1545,8 @@ mod tests {
         let mut show = |row, machine: &Machine| {
             let carried = Carried { contents: &esm, player: machine.player(), quests: &quests, followed: None };
             let view = View { tab: 0, sub: 0, row };
-            assert_eq!(page.update(&mut tiles, view, &esm, &character, Some(&carried), false), status::MODES.len());
+            let modes = if machine.player().hardcore { 6 } else { 3 };
+            assert_eq!(page.update(&mut tiles, view, &esm, &character, Some(&carried), false), modes);
             let root = page.root;
             let find = |name: &str| tiles.find(root, name).unwrap_or_else(|| panic!("{name}"));
             let bracket = find("stats_rad_effects_bracket");
@@ -1575,6 +1576,19 @@ mod tests {
         let (losses, _, bracket, ..) = show(status::RADIATION, &machine);
         assert!(losses.is_empty() && !bracket);
         assert!(!show(status::CONDITION, &machine).1);
+
+        machine.set_hardcore(true);
+        machine.set_actor_value(73, 640.);
+        machine.tick(Frame { delta: 0.1, ..Default::default() });
+        show(3, &machine);
+        let root = page.root;
+        let find = |name: &str| tiles.find(root, name).unwrap_or_else(|| panic!("{name}"));
+        assert!(tiles.get(find("stats_dehydration_container"), "visible").truthy());
+        assert!(tiles.get(find("stats_slp_button"), "visible").truthy());
+        assert_eq!(tiles.get(find("stats_player_h20"), "string").text(), "640");
+        let bracket = find("stats_h20_effects_bracket");
+        let losses: Vec<_> = tiles.children(bracket).iter().map(|&t| tiles.get(t, "string").text()).collect();
+        assert!(tiles.get(bracket, "visible").truthy() && losses == ["-3", "-2", "-1"], "{losses:?}");
     }
 
     #[test]

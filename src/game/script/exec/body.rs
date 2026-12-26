@@ -4,7 +4,7 @@
 //! la Force du Buffout, les points de vie d'un steak qui remontent un à un, le bonus de nuit de
 //! « Noctambule ». Tout se résume en une table de [`Modifiers`], que le moteur ajoute à la fiche.
 //!
-//! Trois règles du jeu, relevées dans `FalloutNV.esm` :
+//! Deux règles du jeu, relevées dans `FalloutNV.esm` :
 //!
 //! - un effet « qui se reprend » prête sa valeur le temps qu'il dure ; les autres la donnent, d'un
 //!   coup ou tant par seconde. Deux doses d'un même objet prolongent un prêt au lieu de l'additionner,
@@ -12,8 +12,10 @@
 //! - la Médecine multiplie les remèdes et la Survie ce que rend la nourriture, par
 //!   1 + 2 × compétence / 100 (`fMagicMedicineSkillMult` et `fMagicSurvivalSkillMult`, 2) : un
 //!   stimpak de 30 PV en rend 39 à 15 de Médecine, 90 à 100. La Survie n'agit ici que sur les points
-//!   de vie, pas sur le point de Force d'un steak ;
-//! - le mode Hardcore n'existe pas encore : les effets qu'il conditionne (fonction 586) ne jouent pas.
+//!   de vie, pas sur le point de Force d'un steak.
+//!
+//! Ce qui s'accumule sans être un effet est ailleurs : [`super::survival`], [`super::addiction`] et
+//! [`super::hardcore`].
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -36,6 +38,7 @@ pub(super) const RADIATION_RESISTANCE: u32 = 20;
 const MEDICINE: u32 = 37;
 const SURVIVAL: u32 = 44;
 pub use super::survival::felt::RADS;
+use super::survival::felt::{HUNGER, SLEEP, THIRST};
 /// Prêtée par le Med-X : la douleur ne compte plus, ni celle des membres, ni celle du manque.
 const PAINLESS: u32 = 72;
 const DAMAGE_THRESHOLD: u32 = 76;
@@ -403,8 +406,7 @@ impl Machine {
         }
     }
 
-    /// Change pour de bon une réserve : les points de vie ou les radiations. Les besoins du mode
-    /// Hardcore (73 à 75) n'existent pas encore.
+    /// Change pour de bon une réserve : les points de vie, les radiations ou un besoin du mode Hardcore.
     pub(super) fn change(&mut self, value: u32, by: f32) {
         match value {
             _ if LIMBS.contains(&value) => self.change_limb(self.player_form, value, Own::Heal(by)),
@@ -429,6 +431,11 @@ impl Machine {
                 };
                 let rads = self.player.values.entry(RADS).or_insert(0.0);
                 *rads = (*rads + taken).clamp(0.0, 1000.0);
+            }
+            // Le même sens : l'eau « restaure » la soif, un whisky l'« abîme ».
+            THIRST | HUNGER | SLEEP if self.player.hardcore => {
+                let need = self.player.values.entry(value).or_insert(0.0);
+                *need = (*need - by).clamp(0.0, 1000.0);
             }
             _ => {}
         }

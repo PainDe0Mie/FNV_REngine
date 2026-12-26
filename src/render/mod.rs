@@ -3767,7 +3767,7 @@ impl Renderer {
     /// de chaque cascade d'ombre. Les faire séparément coûterait quatre parcours de toutes les
     /// grappes de la carte là où un seul suffit — et ce parcours est déjà le poste dominant du
     /// temps processeur par image.
-    fn cull_and_upload_instances(&mut self) {
+    fn cull_and_upload_instances(&mut self, preview: bool) {
         self.meshes.seal();
         self.update_textures(false);
         self.trace_scene();
@@ -3779,7 +3779,7 @@ impl Renderer {
             _ => None,
         };
         self.prepare_lamps();
-        self.prepare_clouds();
+        self.prepare_clouds(preview);
         self.lay_soil(self.camera.position);
         let inside = (vec![self.camera.frustum()], self.camera.position, self.write_camera_uniform());
         let through = self
@@ -4049,7 +4049,7 @@ impl Renderer {
     }
 
     /// Le ciel qu'on voit, d'ici ou par une fenêtre. Le ciel d'origine garde ses nuages peints.
-    fn prepare_clouds(&mut self) {
+    fn prepare_clouds(&mut self, preview: bool) {
         let sky = match (self.beyond.last(), &self.outlook) {
             _ if self.sky_mode != SkyMode::Atmosphere => None,
             _ if self.here == 0 => Some((&self.atmosphere, self.camera.position)),
@@ -4057,7 +4057,7 @@ impl Renderer {
             _ => None,
         };
         let eye = sky.map_or([0.0; 3], |(_, eye)| eye);
-        self.clouds.prepare(&self.queue, sky.map(|(sky, _)| sky), eye);
+        self.clouds.prepare(&self.queue, sky.map(|(sky, _)| sky), eye, preview);
     }
 
     /// L'astre qui porte les ombres de cette image, et les cascades cadrées sur lui.
@@ -4649,13 +4649,13 @@ impl Renderer {
         if suboptimal { Err(FrameError::Outdated) } else { Ok(calls) }
     }
 
-    pub fn render(&mut self) -> Result<(), FrameError> {
+    pub fn render(&mut self, preview: bool) -> Result<(), FrameError> {
         if self.temporal.upscaling && !self.fsr3_available() {
             self.set_scale(self.scale, self.requested_smoothing);
         }
         let anew = self.targets.get().is_none();
         self.begin_phase((self.config.width, self.config.height), anew);
-        self.cull_and_upload_instances();
+        self.cull_and_upload_instances(preview);
 
         let (output, suboptimal) = acquire(&self.surface).inspect_err(|_| self.lamps.not_drawn())?;
         let view = output.texture.create_view(&wgpu::TextureViewDescriptor::default());
@@ -4730,7 +4730,7 @@ impl Renderer {
         let run = |renderer: &mut Self| {
             let start = Instant::now();
             renderer.begin_phase((width, height), false);
-            renderer.cull_and_upload_instances();
+            renderer.cull_and_upload_instances(false);
             let selected = Instant::now();
             let mut encoder = renderer
                 .device
@@ -4813,6 +4813,10 @@ impl Renderer {
 
     /// Rend une image hors écran pour `--screenshot` et renvoie ses pixels RGBA8.
     pub fn render_to_image(&mut self, width: u32, height: u32) -> Result<Vec<u8>, &'static str> {
+        self.render_still(width, height, false)
+    }
+
+    pub fn render_still(&mut self, width: u32, height: u32, preview: bool) -> Result<Vec<u8>, &'static str> {
         let (width, height) = (width.max(1), height.max(1));
         // Une vignette de sauvegarde se réduit de toute façon à l'œil : une image suffit, et la
         // partie n'attend pas.
@@ -4825,7 +4829,7 @@ impl Renderer {
                 (r.scale, r.temporal.upscaling) = (scale.without_memory(), false);
             }
             let targets = r.make_targets(width, height);
-            let result = r.capture(width, height, &targets, phases);
+            let result = r.capture(width, height, &targets, phases, preview);
             (r.scale, r.temporal.upscaling) = (scale, upscaling);
             result
         })
@@ -4836,12 +4840,12 @@ impl Renderer {
     pub fn render_to_reel(&mut self, width: u32, height: u32) -> Result<Vec<u8>, &'static str> {
         self.offscreen.check()?;
         let targets = self.reel.take().unwrap_or_else(|| self.make_targets(width, height));
-        let result = self.capture(width, height, &targets, 1);
+        let result = self.capture(width, height, &targets, 1, false);
         self.reel = Some(targets);
         result
     }
 
-    fn capture(&mut self, width: u32, height: u32, targets: &Targets, phases: u32) -> Result<Vec<u8>, &'static str> {
+    fn capture(&mut self, width: u32, height: u32, targets: &Targets, phases: u32, preview: bool) -> Result<Vec<u8>, &'static str> {
         // On réutilise le format de la surface pour que les pipelines déjà compilés
         // s'appliquent tels quels ; la conversion vers RGBA se fait à la lecture.
         let color = self.device.create_texture(&wgpu::TextureDescriptor {
@@ -4857,7 +4861,7 @@ impl Renderer {
         let color_view = color.create_view(&wgpu::TextureViewDescriptor::default());
         let size = (width, height);
         self.begin_phase(size, false);
-        self.cull_and_upload_instances();
+        self.cull_and_upload_instances(preview);
 
         // `copy_texture_to_buffer` exige des lignes alignées sur 256 octets, contrairement à
         // `write_texture` : on rembourre puis on retire le padding à la lecture.

@@ -11,11 +11,11 @@ fn cloud_shade(world: vec3<f32>) -> f32 {
     return 1.0 - star.w * (1.0 - textureSampleLevel(cloud_shadow, cloud_sampler, foot / CLOUD_TILE, 0.0).r);
 }
 
-fn cloud_page(ray: vec3<f32>, shift: vec2<f32>, layer: f32) -> vec4<f32> {
+fn cloud_page(ray: vec3<f32>, shift: vec2<f32>, layer: f32, scale: f32) -> vec4<f32> {
     // Le vent et l'œil ont bougé depuis que la carte est faite : on y relit le nuage là où il était.
     let way = normalize(vec3<f32>(ray.xy + shift * ray.z, ray.z));
     let uv = way.xy / ((1.0 + way.z) * CLOUD_EDGE) * 0.5 + 0.5;
-    return textureSampleLevel(cloud_map, cloud_sampler, uv, i32(layer), 0.0);
+    return textureSampleLevel(cloud_map, cloud_sampler, uv * scale, i32(layer), 0.0);
 }
 
 struct CloudView {
@@ -29,8 +29,8 @@ struct CloudView {
 
 fn clouds_toward(ray: vec3<f32>) -> CloudView {
     if (frame.clouds[1].w <= 0.0 || ray.z <= 0.012) { return CloudView(0.0, 0.0, 0.0, 1.0); }
-    let a = cloud_page(ray, frame.clouds[2].xy, frame.clouds[3].x);
-    let b = cloud_page(ray, frame.clouds[2].zw, frame.clouds[3].y);
+    let a = cloud_page(ray, frame.clouds[2].xy, frame.clouds[3].x, frame.clouds[3].z);
+    let b = cloud_page(ray, frame.clouds[2].zw, frame.clouds[3].y, frame.clouds[3].w);
     let page = mix(a, b, frame.clouds[1].z);
     let near = page.w / max(page.x, 1e-3);
     let fade = smoothstep(0.012, 0.05, ray.z);

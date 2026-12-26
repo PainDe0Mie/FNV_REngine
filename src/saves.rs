@@ -1144,7 +1144,7 @@ impl App {
             && matches!(self.menu.screen, Screen::Playing | Screen::Pause)
     }
 
-    fn capture_state(&mut self) -> Result<(State, RgbImage)> {
+    fn capture_state(&mut self, preview_clouds: bool) -> Result<(State, RgbImage)> {
         let view = self.creation_view();
         if !self.can_save_here() {
             return Err("sauvegarde indisponible sur cet écran".into());
@@ -1218,7 +1218,7 @@ impl App {
         };
         state.validate()?;
         renderer.set_interface(&ui::DrawList::default());
-        let pixels = renderer.render_to_image(THUMB.0, THUMB.1)?;
+        let pixels = renderer.render_still(THUMB.0, THUMB.1, preview_clouds)?;
         let rgba =
             image::RgbaImage::from_raw(THUMB.0, THUMB.1, pixels).ok_or("capture impossible")?;
         Ok((state, image::DynamicImage::ImageRgba8(rgba).into_rgb8()))
@@ -1230,7 +1230,7 @@ impl App {
         {
             return Err("extension .reng requise".into());
         }
-        let (s, shot) = self.capture_state()?;
+        let (s, shot) = self.capture_state(false)?;
         let data = native(&s, &shot, self.saves.base.as_deref())?;
         publish(path, &data, replace)?;
         self.menu.has_saves = true;
@@ -1244,7 +1244,7 @@ impl App {
         {
             return Err("extension .fos requise".into());
         }
-        let (s, shot) = self.capture_state()?;
+        let (s, shot) = self.capture_state(false)?;
         let source = template.map(bytes).transpose()?;
         let base = source
             .as_deref()
@@ -1275,7 +1275,10 @@ impl App {
         if self.opts.screenshot.is_some() || self.opts.bench.is_some() {
             return;
         }
-        let saved = self.capture_state().and_then(|(state, shot)| {
+        // La vignette peut précéder la première image de jeu à la sortie d'une maison.
+        // Lui accorder le même aperçu évite de calculer tout le ciel pour elle seule.
+        let preview = self.opts.can_preview_clouds(self.menu.screen, self.menu.options.display.current);
+        let saved = self.capture_state(preview).and_then(|(state, shot)| {
             automatic::save(&self.opts.saves.local(), &state, &shot, self.saves.base.as_deref(), &self.scene.contents)
         });
         match saved {

@@ -274,6 +274,12 @@ impl Options {
         self.screenshot.is_some() || self.bench.is_some() || self.saves.save.is_some() || self.saves.export.is_some()
     }
 
+    /// Le premier ciel simplifié est réservé au jeu interactif, hors détails élevés.
+    fn can_preview_clouds(&self, screen: Screen, display: game::display::Display) -> bool {
+        screen.world_visible() && !self.headless() && display.models < 2
+            && display.texture_level() < 2 && self.models.is_none_or(|n| n < 2)
+    }
+
     fn packs(&self) -> Option<PathBuf> {
         preferences::packs().filter(|_| self.with_packs)
     }
@@ -4328,7 +4334,7 @@ impl App {
         let Some(renderer) = self.renderer.as_mut() else { return };
         // Le menu principal peut revenir alors que la scène précédente reste en mémoire.
         let outcome = if self.world_loaded && self.menu.screen.world_visible() {
-            renderer.render()
+            renderer.render(self.opts.can_preview_clouds(self.menu.screen, self.menu.options.display.current))
         } else {
             renderer.render_interface_only()
         };
@@ -5432,6 +5438,32 @@ fn main() {
 #[cfg(test)]
 mod opening_tests {
     use super::*;
+
+    #[test]
+    fn cloud_preview_is_only_for_interactive_play_at_modest_detail() {
+        use game::display::{Display, Preset};
+        let mut options = Options::default();
+        let display = Display::default();
+        assert!(options.can_preview_clouds(Screen::Playing, display));
+        // La pause continue à dessiner la scène. Ouvrir le menu ne doit pas bloquer sur le ciel.
+        assert!(options.can_preview_clouds(Screen::Pause, display));
+        for screen in [Screen::Loading, Screen::Main, Screen::Cinematic, Screen::Pipboy] {
+            assert!(!options.can_preview_clouds(screen, display));
+        }
+        for preset in [Preset::High, Preset::Ultra] {
+            let mut high = display;
+            high.apply_preset(preset);
+            assert!(!options.can_preview_clouds(Screen::Playing, high));
+        }
+        options.models = Some(2);
+        assert!(!options.can_preview_clouds(Screen::Playing, display));
+        options.models = None;
+        options.screenshot = Some("test.png".into());
+        assert!(!options.can_preview_clouds(Screen::Playing, display));
+        options.screenshot = None;
+        options.bench = Some(1);
+        assert!(!options.can_preview_clouds(Screen::Playing, display));
+    }
 
     #[test]
     fn console_arrival_prefers_the_street_then_the_same_door_on_each_run() {

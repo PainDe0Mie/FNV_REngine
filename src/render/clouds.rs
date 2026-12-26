@@ -30,6 +30,8 @@ const TILE: f32 = 524_288.0;
 /// Côté de la carte du ciel, des tuiles qui la composent, et de la carte d'ombre.
 const SIDE: u32 = 2048;
 const PATCH: u32 = 256;
+/// Premier ciel transitoire. La carte d'ombre garde sa définition intégrale.
+const PREVIEW: u32 = SIDE / 4;
 const SHADE: u32 = 1024;
 /// Bandes de la carte d'ombre, refaites à tour de rôle.
 const BANDS: u32 = 16;
@@ -72,6 +74,7 @@ pub(super) fn shader() -> String {
 struct SnapshotUniform {
     eye: [f32; 4],
     light: [f32; 4],
+    projection: [f32; 4],
 }
 
 /// Le moment où une carte a été commencée.
@@ -79,6 +82,17 @@ struct SnapshotUniform {
 struct Snapshot {
     drift: [f64; 2],
     eye: [f32; 3],
+    preview: bool,
+}
+
+impl Snapshot {
+    fn side(self) -> u32 {
+        if self.preview { PREVIEW } else { SIDE }
+    }
+
+    fn scale(self) -> f32 {
+        self.side() as f32 / SIDE as f32
+    }
 }
 
 pub(super) struct Clouds {
@@ -110,6 +124,7 @@ pub(super) struct Clouds {
     /// Une seule carte vaut quelque chose : la deuxième.
     alone: bool,
     pub enabled: bool,
+    trial: bool,
 }
 
 impl Clouds {
@@ -230,6 +245,7 @@ impl Clouds {
             whole: false,
             alone: true,
             enabled: true,
+            trial: std::env::var_os("FNV_ESSAI_NUAGES").is_some_and(|v| v == "1"),
         }
     }
 
@@ -243,7 +259,7 @@ impl Clouds {
     }
 
     /// À appeler avant d'écrire l'uniforme de l'image : l'astre, la couverture, et la carte à montrer.
-    pub fn prepare(&mut self, queue: &wgpu::Queue, sky: Option<&Atmosphere>, eye: [f32; 3]) {
+    pub fn prepare(&mut self, queue: &wgpu::Queue, sky: Option<&Atmosphere>, eye: [f32; 3], preview: bool) {
         let Some(sky) = sky.filter(|sky| self.enabled && sky.cover > 0.0) else {
             self.drawn = None;
             return;
@@ -264,12 +280,19 @@ impl Clouds {
         // Un ciel bouché n'a pas d'ombres : sa météo a déjà éteint le soleil.
         self.strength = DARKEST * power * high * (1.0 - smoothstep(0.6, 0.85, self.cover));
 
-        let jumped = self.drawn.is_none_or(|(light, cover)| {
+        // Une capture ou un passage en haute qualité exige une carte entière immédiatement.
+        // Si la surface a manqué après prepare, le dessin complet reste à faire.
+        let preview = preview && self.trial;
+        let upgrade = !preview && self.order[..2].iter().any(|&i| self.shots[i].preview);
+        let jumped = self.whole || upgrade || self.drawn.is_none_or(|(light, cover)| {
             super::camera::vec3_dot(light, self.light) < 0.9985 || (cover - self.cover).abs() > 0.02
         }) || distance(self.shots[self.order[1]].eye, eye) > 0.25 * BASE;
         self.whole = jumped;
         if jumped {
-            self.shots = [Snapshot { drift: self.drift, eye }; 3];
+            self.shots = [Snapshot { drift: self.drift, eye, preview: false }; 3];
+            // La seule page visible avant la prochaine rotation. Garder la première tuile
+            // et toutes les suivantes à pleine définition sur la troisième page.
+            self.shots[self.order[1]].preview = preview;
             (self.patch, self.band, self.alone) = (0, 0, true);
         } else if self.patch >= PATCHES {
             self.order.rotate_left(1);
@@ -277,11 +300,13 @@ impl Clouds {
         }
         self.drawn = Some((self.light, self.cover));
         if self.patch == 0 {
-            self.shots[self.order[2]] = Snapshot { drift: self.drift, eye };
+            self.shots[self.order[2]] = Snapshot { drift: self.drift, eye, preview: false };
+            let scale = if self.whole { self.shots[self.order[1]].scale() } else { 1. };
             let wrap = |v: f64| v.rem_euclid(f64::from(TILE)) as f32;
             let uniform = SnapshotUniform {
                 eye: [wrap(f64::from(eye[0]) - self.drift[0]), wrap(f64::from(eye[1]) - self.drift[1]), eye[2], self.cover],
                 light: [self.light[0], self.light[1], self.light[2], self.age.rem_euclid(1.0) as f32],
+                projection: [scale.recip(), 0., 0., 0.],
             };
             queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&uniform));
         }
@@ -314,7 +339,8 @@ impl Clouds {
         };
         let tall = SHADE / BANDS;
         if std::mem::take(&mut self.whole) {
-            pass(&self.pages[self.order[1]], &self.sky, &mut std::iter::once([0, 0, SIDE, SIDE]));
+            let side = self.shots[self.order[1]].side();
+            pass(&self.pages[self.order[1]], &self.sky, &mut std::iter::once([0, 0, side, side]));
             pass(&self.shadow_view, &self.shade, &mut std::iter::once([0, 0, SHADE, SHADE]));
             return;
         }
@@ -344,7 +370,7 @@ impl Clouds {
             [self.light[0], self.light[1], self.light[2], self.strength],
             [x, y, if self.alone { 1.0 } else { self.patch as f32 / PATCHES as f32 }, 1.0],
             [a[0], a[1], b[0], b[1]],
-            [self.order[0] as f32, self.order[1] as f32, 0.0, 0.0],
+            [self.order[0] as f32, self.order[1] as f32, self.shots[self.order[0]].scale(), self.shots[self.order[1]].scale()],
         ];
     }
 }
@@ -484,6 +510,19 @@ fn noise_levels() -> Vec<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preview_and_full_pages_keep_linear_sampling_inside_the_written_area() {
+        // way.z reste positif. Pour chaque axe, |way.xy / (1 + way.z)| ne dépasse pas 1.
+        for preview in [true, false] {
+            let shot = Snapshot { preview, ..Snapshot::default() };
+            let edge = (1. - 1. / EDGE) * 0.5;
+            let texel = |uv: f32| uv * shot.scale() * SIDE as f32;
+            assert!(texel(edge) >= 0.5);
+            assert!(texel(1. - edge) <= shot.side() as f32 - 0.5);
+            assert_eq!(shot.side(), if preview { PREVIEW } else { SIDE });
+        }
+    }
 
     #[test]
     fn the_cloud_shader_is_valid() {

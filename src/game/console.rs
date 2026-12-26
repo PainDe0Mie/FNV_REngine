@@ -83,6 +83,8 @@ pub enum Cmd {
     /// Avec `tp` et `regard`, c'est ce qui permet de rejouer un geste au chiffre près — et donc
     /// de vérifier en capture ce qu'un ramassage ou une porte font vraiment.
     Activer,
+    /// S'accroupir ou se relever, comme la touche du jeu.
+    Accroupi,
     /// Régler l'heure de jeu.
     Heure(f32),
     /// Force de l'occlusion ambiante.
@@ -349,6 +351,7 @@ pub fn parse(line: &str) -> Result<Cmd, String> {
         "regard" | "look" => Ok(Cmd::Regard(number(0, "le lacet")?, number(1, "le tangage")?)),
 
         "activer" | "activate" => Ok(Cmd::Activer),
+        "accroupi" | "sneak" => Ok(Cmd::Accroupi),
 
         "quete" | "quête" | "quest" => {
             let name = args
@@ -716,6 +719,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("musique", "ce qui joue, et pourquoi"),
     ("look <lacet> <tangage>", "tourner le regard, en degrés"),
     ("activate", "activer ce qui est sous le réticule (touche E)"),
+    ("accroupi", "s'accroupir ou se relever (touche Ctrl)"),
     ("time <0-24>", "régler l'heure de jeu"),
     ("ao <0-4>", "force de l'occlusion ambiante (0 l'éteint)"),
     ("ao vue | image", "montrer l'occlusion seule, ou revenir à l'image"),

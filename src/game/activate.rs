@@ -80,6 +80,8 @@ pub(crate) enum ResidentAction {
     Activate,
     /// Fouiller un corps.
     Search,
+    /// Lui faire les poches.
+    Pickpocket,
 }
 
 /// Seule la conversation commencée par le joueur dépend du drapeau ACBS.

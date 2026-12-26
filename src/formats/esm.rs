@@ -922,6 +922,8 @@ pub struct ActorStats {
     /// Les dégâts d'une attaque de créature, à mains nues ou à crocs (`DATA`+8 d'un `CREA`) ;
     /// 0 pour un personnage, qui frappe avec son arme.
     pub attack_damage: i16,
+    /// Sa discrétion (`DNAM`+10 d'un `NPC_`), ce qui le rend attentif à ses poches.
+    pub sneak: u8,
 }
 
 /// Un personnage de base (`NPC_`) ou une créature (`CREA`).
@@ -4013,8 +4015,9 @@ fn parse_actor(body: &[u8], creature: bool) -> Actor {
             (true, 10..) => u16_at(d, 8) as i16,
             _ => 0,
         };
+        let sneak = subrecord(body, b"DNAM").filter(|_| !creature).and_then(|d| d.get(10)).copied().unwrap_or(0);
         Some(ActorStats {
-            base_health, endurance, strength, level: word(8), attack_damage,
+            sneak, base_health, endurance, strength, level: word(8), attack_damage,
             auto_calc: flags & 0x10 != 0, player_mult: flags & 0x80 != 0,
             min_level: word(10), max_level: word(12),
         })

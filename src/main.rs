@@ -105,6 +105,7 @@ mod growth;
 mod render;
 mod orders;
 mod play;
+mod pockets;
 mod options;
 mod pad;
 mod hires;
@@ -1773,6 +1774,7 @@ struct App {
     broken: breakage::Broken,
     /// Les grenades en l'air, les mines posées et les roquettes en vol.
     charges: Vec<blast::Live>,
+    planted: Vec<pockets::Planted>,
     /// Ceux qui ont changé de tenue depuis le chargement.
     restyled: HashSet<u32>,
     /// Ce qui saigne encore.
@@ -1891,6 +1893,7 @@ impl App {
             hidden: HashSet::new(),
             broken: Default::default(),
             charges: Vec::new(),
+            planted: Vec::new(),
             restyled: HashSet::new(),
             gore: Default::default(),
             discoveries: Default::default(),
@@ -2650,6 +2653,10 @@ impl App {
                 }
             }
 
+            Cmd::Accroupi => {
+                let on = !self.stealth.on;
+                self.resume_sneaking(on);
+            }
             Cmd::Activer => {
                 self.aim_now();
                 match self.aimed.as_ref() {
@@ -4635,6 +4642,7 @@ impl App {
             self.tick_strays();
             self.tick_weapon(dt);
             self.tick_charges(dt);
+            self.tick_planted(dt);
             self.tick_gore(dt);
             self.tick_stealth(dt);
             self.tick_swim(dt);

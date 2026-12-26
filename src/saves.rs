@@ -1357,6 +1357,7 @@ impl App {
         // Le sac et les blessures viennent de la sauvegarde. Une attaque en vol,
         // un chargeur vide ou une poursuite de l'ancienne scène n'y ont pas leur place.
         self.charges.clear();
+        self.planted.clear();
         self.hostiles = Default::default();
         self.gore = Default::default();
         // Oublier aussi le geste des bras, même si on reprend avec la même arme.

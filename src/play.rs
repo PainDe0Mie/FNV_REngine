@@ -10,6 +10,7 @@ use winit::keyboard::KeyCode;
 
 use crate::formats::esm::{self, package};
 use crate::game::activate::{ResidentAction, resident_action};
+use crate::game::script::Pocket;
 use crate::game::dialogue::{Cue, Dialogue};
 use crate::game::character::{SKILLS, SPECIAL};
 use crate::game::script::{Effect, Menu as ScriptMenu, actor_value_code};
@@ -1473,6 +1474,7 @@ impl App {
             if off < girth && best.is_none_or(|(d, ..)| along < d)
                 && let Some(action) = match dead {
                     true => Some(ResidentAction::Search),
+                    false if self.scene.machine.pocket_of(reference) != Pocket::Closed => Some(ResidentAction::Pickpocket),
                     false => resident_action(&self.scene.machine, reference),
                 }
             {
@@ -1487,6 +1489,7 @@ impl App {
             ResidentAction::Talk => contents.text("sTalk", "Parler"),
             ResidentAction::Activate => contents.text("sActivate", "Activer"),
             ResidentAction::Search => contents.text("sSearch", "Fouiller"),
+            ResidentAction::Pickpocket => contents.text("sPickpocket", "Faire les poches"),
         }.to_string();
         self.aimed = Some(crate::Target {
             form: reference,

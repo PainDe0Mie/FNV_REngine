@@ -59,6 +59,8 @@ pub enum Crime {
     Theft { owner: u32, goods: Vec<(u32, i32)> },
     /// Il a forcé une serrure qui n'est pas à lui.
     BreakIn { owner: u32 },
+    /// On l'a pris la main dans une poche.
+    Pickpocket { victim: u32 },
     /// Il a frappé quelqu'un qui ne lui voulait rien.
     Assault { victim: u32 },
     /// Il a tué quelqu'un : `murder` si ce n'était pas pour se défendre, `aware` si la victime l'a
@@ -95,6 +97,9 @@ pub(super) struct Record {
     claims: HashMap<u32, TakeBack>,
     /// `IgnoreCrime 1`.
     lenient: HashSet<u32>,
+    /// Ceux qui ont surpris sa main dans leur poche : ils n'y reviendront pas.
+    #[serde(default)]
+    pub(super) wary: HashSet<u32>,
 }
 
 /// Les factions, les communautés, et ce que le joueur a fait à chacune.
@@ -115,7 +120,7 @@ impl Law {
         Self {
             factions: esm.factions.clone(),
             reputations: esm.reputations.clone(),
-            topics: ["Steal", "StealNoCrime", "Assault", "AssaultNoCrime", "Murder", "MurderNoCrime", "Flee",
+            topics: ["Steal", "StealNoCrime", "Pickpocket", "Assault", "AssaultNoCrime", "Murder", "MurderNoCrime", "Flee",
                 "Attack", "Hit", "Death", "DeathResponse", "NormalToCombat", "CombatToNormal"]
                 .into_iter()
                 .filter_map(topic)
@@ -405,7 +410,7 @@ impl Machine {
 
     /// Voler et forcer coûtent du karma, vu ou non (`fKarmaModStealing`, −5 par sorte d'objet), sauf aux dépens
     /// d'une faction maléfique, d'une faction qui ne poursuit pas le crime ou d'un scélérat.
-    fn pay_for_theft(&mut self, owner: u32, takings: i32) {
+    pub(super) fn pay_for_theft(&mut self, owner: u32, takings: i32) {
         let spared = match self.law.factions.get(&owner) {
             Some(faction) => faction.evil || !faction.tracks_crime,
             None => self.talk.karma_of_base(owner) <= -250.0,
@@ -513,6 +518,16 @@ impl Machine {
                 for who in witnesses.into_iter().filter(|&who| self.speaks_for(who, owner)).collect::<Vec<_>>() {
                     self.turn_on_player(who);
                 }
+            }
+            Crime::Pickpocket { victim } => {
+                self.pay_for_theft(self.base_of(victim), 1);
+                self.exclaim(Some(victim), "Pickpocket");
+                if self.law.record.lenient.contains(&victim) {
+                    return;
+                }
+                self.blame(&self.ranks_of(victim), INFAMY_MINOR);
+                self.turn_on_player(victim);
+                self.rally(witnesses, victim, None);
             }
             Crime::Assault { victim } => {
                 self.rally(witnesses, victim, None);
@@ -1147,7 +1162,7 @@ mod tests {
             let (title, text) = standing_title(&esm, titles);
             assert!(!title.is_empty() && !text.is_empty());
         }
-        assert_eq!(m.law.topics.len(), 13);
+        assert_eq!(m.law.topics.len(), 14);
         // Le début du jeu fait entrer Trudy en scène ; elle naît désactivée.
         m.objects.get_mut(&trudy).expect("Trudy est posée").enabled = true;
         // Un bien de Trudy, volé sous ses yeux.

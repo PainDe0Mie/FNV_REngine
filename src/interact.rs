@@ -296,7 +296,7 @@ impl App {
     /// Ce que fait le moteur quand aucun script ne l'en empêche. `form` est ce que le joueur active.
     pub(crate) fn use_default(&mut self, form: u32) {
         // Quelqu'un : on lui parle, ou on le fouille.
-        if self.open_wheel(form) || self.talk_to(form) || self.search_body(form) {
+        if self.open_wheel(form) || self.pick_pocket(form) || self.talk_to(form) || self.search_body(form) {
             return;
         }
         if self.scene.machine.can_target(form) && self.scene.machine.limp(form).is_some() {
@@ -510,7 +510,8 @@ impl App {
     }
 
     fn refresh_exchange(&mut self, exchange: &mut Exchange) {
-        let content = self.scene.machine.content(exchange.form, &exchange.stock).clone();
+        let mut content = self.scene.machine.content(exchange.form, &exchange.stock).clone();
+        content.retain(|item, _| !exchange.kept.contains(item));
         let bag = self.scene.machine.player().inventory.iter().map(|(&item, &count)| (item, count));
         let machine = &self.scene.machine;
         let chest = exchange.form;
@@ -569,6 +570,11 @@ impl App {
         let form = exchange.form;
         match wish {
             Wish::Nothing => {}
+            Wish::Take { item, count } | Wish::Put { item, count } if exchange.pocket => {
+                if !self.sneak_across(&mut exchange, item, count, matches!(wish, Wish::Put { .. })) {
+                    return self.caught(form);
+                }
+            }
             Wish::Take { item, count } => {
                 let taken = self.scene.machine.take_from(form, item, count);
                 *exchange.stolen.entry(item).or_insert(0) += taken;
@@ -597,6 +603,15 @@ impl App {
                         self.item_sound(item);
                     }
                     for (item, count) in all {
+                        if exchange.pocket {
+                            if exchange.kept.contains(&item) {
+                                continue;
+                            }
+                            if !self.sneak_across(&mut exchange, item, count, false) {
+                                return self.caught(form);
+                            }
+                            continue;
+                        }
                         let taken = self.scene.machine.take_from(form, item, count);
                         *exchange.stolen.entry(item).or_insert(0) += taken;
                     }
@@ -616,6 +631,13 @@ impl App {
             self.refresh_exchange(&mut exchange);
         }
         self.menu.exchange = Some(exchange);
+    }
+
+    /// Surpris : l'échange s'arrête net, et le crime se juge.
+    fn caught(&mut self, form: u32) {
+        self.lid(form, false);
+        self.set_mouse_capture(true);
+        self.apply_script_effects();
     }
 
     /// Un compagnon plierait-il sous ce qu'on lui tend ?

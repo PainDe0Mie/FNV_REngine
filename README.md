@@ -135,6 +135,13 @@ finit par vous interdire ses tables. **F5** attend la fin de la partie. La Carav
 Pour essayer une table sans y aller : `casino roulette gomorrah` dans la console
 (ou `blackjack`, `machine`).
 
+## Vol à la tire
+
+Accroupissez-vous (**Ctrl**) derrière quelqu'un qui ne vous voit pas : **E** propose alors de lui
+faire les poches. Chaque objet pris est un tirage, selon votre Discrétion, la sienne et la valeur de
+l'objet. S'il vous surprend, il se retourne contre vous et ne s'y laissera plus prendre. On ne lui
+glisse rien, sauf une grenade ou une mine : elle part trois secondes plus tard.
+
 ## Options
 
 Ouvrez **Options → Audio** depuis le menu principal ou la pause. Avec les fichiers XML

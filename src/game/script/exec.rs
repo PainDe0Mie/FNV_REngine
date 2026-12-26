@@ -39,6 +39,7 @@ mod limbs;
 mod lists;
 mod maim;
 mod party;
+mod pockets;
 mod slumber;
 mod calendar;
 pub mod feats;
@@ -54,6 +55,7 @@ mod wreck;
 
 pub use body::{ActiveEffect, Modifiers, Taken, point, xp_for};
 pub use cries::Cry;
+pub use pockets::Pocket;
 pub use crime::{Crime, alignment, standing_in, standing_title};
 pub use maim::Wounds;
 pub use slumber::Limp;

@@ -480,6 +480,11 @@ impl App {
         self.scene.machine.judge(crime, &witnesses);
     }
 
+    /// L'arme que cet habitant prend pour se battre, zéro pour ses poings.
+    pub(crate) fn weapon_in_hand(&mut self, actor: u32) -> u32 {
+        self.attack_by(actor).weapon
+    }
+
     /// Son arme ne lui sert plus à rien : il en choisira une autre.
     pub(crate) fn rearm(&mut self, actor: u32) {
         self.hostiles.attacks.remove(&actor);

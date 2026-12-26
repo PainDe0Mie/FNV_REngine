@@ -294,8 +294,16 @@ leurs archives `.bsa` ne sont pas lues. `--sans-packs` les met de côté le temp
 d’une partie. Un pack appartient à ses auteurs : ne le joignez pas au moteur.
 
 Dans la console, `textures 0` à `textures 3` choisissent une taille, et `textures`
-seul dit combien d’images sont affinées autour de vous. Les options `--screenshot`
-et `--bench` attendent qu’elles soient en place, jusqu’à 60 secondes.
+seul dit combien d’images sont affinées autour de vous. Le cache distingue
+le fond des détails de près. À réglage égal, la cible du décor peut changer
+selon les intérieurs déjà en mémoire au moment de la relecture. Pour comparer
+deux chargements au même endroit, attendez la fin de la relecture et comparez
+aussi les sources DDS et le poids des images de plus de 1K dans le fond.
+Le paysage lointain, les effets et les tenues peuvent dépasser la cible du
+fond. Le poids des grandes images inclut leurs niveaux réduits et les tenues.
+Il exclut les textures propres à l’eau et au ciel.
+Les options `--screenshot` et `--bench`
+attendent la mise en place des détails, jusqu’à 60 secondes.
 
 `--play --bench 200` mesure d’abord le jeu et la préparation de l’interface,
 puis le rendu hors écran du dernier état après une image d’échauffement.

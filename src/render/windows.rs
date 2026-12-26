@@ -1050,7 +1050,11 @@ mod tests {
                     }
                 }
             }
-            let sight = crate::render::interior::sight(&vfs, &esm, house.cell).unwrap();
+            // La rue peut recevoir à la fois la pièce et ses vitres, ou les vitres seules.
+            let room = (name == "GSProspectorSaloonInterior").then(|| {
+                crate::render::interior::prepare(&vfs, &esm, None, house.cell, world, &Default::default(), true).unwrap()
+            });
+            let sight = crate::render::interior::sight(&vfs, &esm, house.cell, room.as_ref()).unwrap();
             let looks = looks(&sight, house.way, &panes);
             let fitted: usize = looks.iter().map(|look| bays(&look.openings).0.len()).sum();
             assert!(fitted >= least && looks.len() <= most, "{name} : {fitted} fenêtres, {} passages", looks.len());

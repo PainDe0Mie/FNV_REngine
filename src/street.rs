@@ -119,14 +119,14 @@ impl App {
                 // Le réglage est propre à chaque fil : sans cela, une pièce lue d'avance gardait
                 // les modèles d'origine.
                 crate::render::face::set_detail(detail);
-                Reading {
-                    room: (!mounted)
-                        .then(|| interior::prepare(&vfs, &contents, rig.as_ref(), cell, world, &known, supports_bc)),
-                    looks: glass.map(|(way, glass)| {
-                        let sight = interior::sight(&vfs, &contents, cell);
-                        sight.map_or_else(Vec::new, |sight| windows::looks(&sight, way, &glass))
-                    }),
-                }
+                let room = (!mounted)
+                    .then(|| interior::prepare(&vfs, &contents, rig.as_ref(), cell, world, &known, supports_bc));
+                let looks = glass.map(|(way, glass)| {
+                    let prepared = room.as_ref().and_then(|result| result.as_ref().ok());
+                    let sight = interior::sight(&vfs, &contents, cell, prepared);
+                    sight.map_or_else(Vec::new, |sight| windows::looks(&sight, way, &glass))
+                });
+                Reading { room, looks }
             };
             // Un quart des cœurs : le reste est au jeu, qui tourne pendant ce temps.
             let cores = std::thread::available_parallelism().map_or(4, |n| n.get());

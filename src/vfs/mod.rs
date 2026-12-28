@@ -24,6 +24,8 @@ use std::time::Instant;
 
 use bsa::{normalize_path, BsaArchive};
 
+use crate::formats::nif::swaps;
+
 /// Ordre de chargement des archives du jeu de base, tel que listé par `SArchiveList` dans
 /// `Fallout_default.ini`. Les archives absentes sont simplement ignorées.
 const BASE_ARCHIVES: &[&str] = &[
@@ -379,12 +381,13 @@ impl VirtualFileSystem {
     /// (ex: `architecture\porte.nif`) alors que les archives les indexent avec ce dossier
     /// inclus : on essaie donc les deux formes.
     pub fn read_mesh(&self, model_path: &str) -> Result<Vec<u8>, VfsError> {
-        self.read(&self.asset_key(model_path, "meshes"))
+        let (swaps, path) = swaps::split(model_path);
+        Ok(swaps::dress(self.read(&self.asset_key(path, "meshes"))?, &swaps))
     }
 
     /// Même recherche que `read_mesh`, sans lire ni décompresser le modèle.
     pub(crate) fn mesh_exists(&self, model_path: &str) -> bool {
-        self.exists(&self.asset_key(model_path, "meshes"))
+        self.exists(&self.asset_key(swaps::split(model_path).1, "meshes"))
     }
 
     /// Un chemin déjà normalisé par find. Le centre d'un bloc d'archive reste

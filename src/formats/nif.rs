@@ -35,6 +35,7 @@ use std::sync::Arc;
 pub mod camera;
 pub mod ragdoll;
 pub mod refine;
+pub mod swaps;
 
 /// Version NIF attendue : 20.2.0.7, encodée « un octet par nombre de version ».
 const NIF_VERSION_FO_NV: u32 = 0x1402_0007;

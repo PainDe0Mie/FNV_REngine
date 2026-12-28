@@ -215,7 +215,7 @@ pub(super) fn as_cutout(sub: &nif::NifSubMesh, pierced: &HashSet<String>) -> boo
 
 /// Décide si un modèle doit être écarté, et pourquoi. `None` = à afficher normalement.
 pub(super) fn skip_reason(model_path: &str) -> Option<SkipReason> {
-    let lower = model_path.to_lowercase().replace('/', "\\");
+    let lower = nif::swaps::split(model_path).1.to_lowercase().replace('/', "\\");
     let file_name = lower.rsplit('\\').next().unwrap_or(&lower);
 
     if lower.contains("\\markers\\") || lower.starts_with("markers\\") || file_name.starts_with("marker") {

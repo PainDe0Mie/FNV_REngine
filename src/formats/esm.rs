@@ -66,6 +66,8 @@ pub use terrain::{LandBounds, TerrainRegion};
 
 use flate2::read::{DeflateDecoder, ZlibDecoder};
 
+use super::nif::swaps::{self, Swap};
+
 /// Bit du champ `flags` d'un record : les données sont compressées en zlib.
 const FLAG_COMPRESSED: u32 = 0x0004_0000;
 
@@ -2638,6 +2640,10 @@ fn parse_sources(
     // quel ordre, donc on relie les deux tables une fois le fichier entièrement parcouru.
     let mut ltex_to_txst: HashMap<u32, u32> = HashMap::new();
     let mut txst_images = HashMap::new();
+    // Les textures de rechange, qui citent elles aussi des `TXST` : par record et par modèle, celui
+    // qu'on voit posé, puis celui de l'homme et celui de la femme.
+    let mut texture_sets: HashMap<u32, [String; 6]> = HashMap::new();
+    let mut outfits: HashMap<(u32, usize), Vec<(String, u32)>> = HashMap::new();
 
     // Modèles d'éclairage (`LGTM`) et ce que chaque cellule leur emprunte (`LTMP` + `LNAM`). Le
     // record peut venir après les cellules qui s'en réclament, d'où la résolution différée : 273
@@ -3166,6 +3172,9 @@ fn parse_sources(
             // `MODL` — est court-circuité.
             b"ARMO" | b"ARMA" => {
                 out.armors.insert(form_id, parse_armor(body));
+                for (rank, sig) in [b"MO2S", b"MODS", b"MO3S"].into_iter().enumerate() {
+                    outfits.insert((form_id, rank), swaps_of(body, sig));
+                }
                 // `ARMA` n'est qu'une pièce de rechange d'un `ARMO` — la version d'un casque
                 // pour une autre race — et ne se ramasse jamais seule.
                 if sig == b"ARMO" {
@@ -3265,6 +3274,11 @@ fn parse_sources(
                 if let Some(path) = string_subrecord(body, b"TX00").filter(|s| !s.is_empty()) {
                     let normal = string_subrecord(body, b"TX01").filter(|s| !s.is_empty());
                     txst_images.insert(form_id, (path, normal));
+                    let mut set: [String; 6] = Default::default();
+                    for (rank, &slot) in swaps::SLOTS.iter().enumerate() {
+                        set[slot] = string_subrecord(body, &[b'T', b'X', b'0', b'0' + rank as u8]).unwrap_or_default();
+                    }
+                    texture_sets.insert(form_id, set);
                 }
             }
 
@@ -3434,6 +3448,7 @@ fn parse_sources(
 
                 if let Some(model) = string_subrecord(body, b"MODL") {
                     if !model.is_empty() {
+                        outfits.insert((form_id, 0), swaps_of(body, b"MODS"));
                         let kind = [sig[0], sig[1], sig[2], sig[3]];
                         if sig == b"TREE" && model.rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("spt"))
                             && let Some(size) = tree_size(body)
@@ -3506,6 +3521,21 @@ fn parse_sources(
         }
     }
 
+    for ((form, rank), shapes) in outfits {
+        let swaps: Vec<Swap> = shapes
+            .into_iter()
+            .filter_map(|(shape, set)| Some(Swap { shape, textures: texture_sets.get(&set)?.clone() }))
+            .collect();
+        let model = match rank {
+            0 => out.base_objects.get_mut(&form).map(|base| &mut base.model),
+            1 => out.armors.get_mut(&form).map(|armor| &mut armor.male_model),
+            _ => out.armors.get_mut(&form).map(|armor| &mut armor.female_model),
+        };
+        if let Some(model) = model.filter(|model| !model.is_empty() && !swaps.is_empty()) {
+            *model = swaps::dressed(model, &swaps);
+        }
+    }
+
     // Chaque cellule reprend du modèle ce que ses drapeaux lui font emprunter, champ par champ.
     for (cell, template, flags) in inherits {
         if let (Some(model), Some(interior)) =
@@ -3517,14 +3547,15 @@ fn parse_sources(
 
     // Une boîte laissée vide vaut celle d'une porte du même modèle : la grille du Strip vers Freeside
     // n'en déclare pas, ses trois sœurs si.
+    let file = |base: &BaseObject| swaps::split(&base.model).1.to_lowercase();
     let boxes: HashMap<String, [[f32; 3]; 2]> = out
         .door_boxes
         .iter()
-        .filter_map(|(door, &bounds)| Some((out.base_objects.get(door)?.model.to_lowercase(), bounds)))
+        .filter_map(|(door, &bounds)| Some((file(out.base_objects.get(door)?), bounds)))
         .collect();
     for (&door, base) in out.base_objects.iter().filter(|(_, base)| &base.kind == b"DOOR") {
         if !out.door_centres.contains_key(&door)
-            && let Some(&bounds) = boxes.get(&base.model.to_lowercase())
+            && let Some(&bounds) = boxes.get(&file(base))
         {
             out.door_boxes.entry(door).or_insert(bounds);
         }
@@ -4500,6 +4531,21 @@ fn parse_leveled_list(body: &[u8]) -> Vec<LeveledEntry> {
         .filter(|&(sig, data)| sig == b"LVLO" && data.len() >= 8)
         .map(|(_, data)| LeveledEntry { level: u16_at(data, 0), item: u32_at(data, 4) })
         .collect()
+}
+
+/// Les textures de rechange d'un modèle : la forme visée, puis son `TXST`. Le rang de la forme, qui
+/// suit, redit son nom.
+fn swaps_of(body: &[u8], sig: &[u8; 4]) -> Vec<(String, u32)> {
+    let Some(data) = subrecord(body, sig).filter(|data| data.len() >= 4) else { return Vec::new() };
+    let mut at = 4;
+    let mut swaps = Vec::new();
+    for _ in 0..u32_at(data, 0) {
+        let Some(length) = data.get(at..at + 4).map(|l| u32_at(l, 0) as usize) else { break };
+        let Some(rest) = data.get(at + 4..).filter(|rest| rest.len() >= length.saturating_add(8)) else { break };
+        swaps.push((decode_string(&rest[..length]), u32_at(rest, length)));
+        at += 4 + length + 8;
+    }
+    swaps
 }
 
 /// Décode un vêtement (`ARMO`, `ARMA`).

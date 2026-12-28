@@ -1154,7 +1154,17 @@ impl ItemsPage {
             if let (Some(c), Some(line)) = (carried, chosen)
                 && let Some(weapon) = c.contents.weapons.get(&line.form).filter(|weapon| weapon.ammo != 0)
             {
-                card(tiles, info, "ammoinfo", c.player.inventory.get(&weapon.ammo).copied().unwrap_or(0));
+                let ammo = if c.player.weapon == line.form && c.player.ammo != 0 {
+                    c.player.ammo
+                } else {
+                    weapon.ammo
+                };
+                if let Some(tile) = tiles.find(info, "ammoinfo") {
+                    let name = c.contents.names.get(&ammo).map(|s| shorten(s)).unwrap_or_default();
+                    tiles.set(tile, "visible", !name.is_empty());
+                    tiles.set(tile, "_title", name);
+                }
+                card(tiles, info, "ammoinfo", c.player.inventory.get(&ammo).copied().unwrap_or(0));
             }
         }
         if let Some(icon) = self.icon {

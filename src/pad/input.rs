@@ -157,7 +157,11 @@ impl Input {
             Ready if item.is_none() && d != 0 => d,
             Held { chord, item: before } if before == item => {
                 if chord != 0 && d == 0 {
-                    frame.key = hotkey(chord);
+                    frame.key = if item.is_none() && chord == UP {
+                        Some(KeyCode::Digit2)
+                    } else {
+                        hotkey(chord)
+                    };
                     return;
                 }
                 if chord != 0 && chord & d == 0 {
@@ -894,6 +898,20 @@ mod tests {
     }
 
     #[test]
+    fn up_changes_ammo_once_in_play_and_never_while_assigning_an_item() {
+        let mut input = Input::default();
+        for held in [0, UP, UP, UP] {
+            assert_eq!(step(&mut input, World, held, 0).key, None);
+        }
+        assert_eq!(step(&mut input, World, 0, 0).key, Some(Digit2));
+        assert_eq!(step(&mut input, World, 0, 0).key, None);
+        input.item = Some((2, 4, 17));
+        for held in [0, R3, R3 | UP, R3, 0, R3, R3 | UP, UP, 0] {
+            assert_eq!(step(&mut input, Pipboy, held, 0).key, None);
+        }
+    }
+
+    #[test]
     fn diagonals_keep_their_slot_until_the_pad_returns_to_rest() {
         let mut input = Input::default();
         step(&mut input, World, 0, 0);
@@ -910,7 +928,7 @@ mod tests {
                 }
             }
         }
-        for (d, key) in [(UP, None), (DOWN, Some(Digit7)), (LEFT, Some(Digit4)), (RIGHT, Some(Digit5))] {
+        for (d, key) in [(UP, Some(Digit2)), (DOWN, Some(Digit7)), (LEFT, Some(Digit4)), (RIGHT, Some(Digit5))] {
             step(&mut input, World, d, 0);
             assert_eq!(step(&mut input, World, 0, 0).key, key);
         }

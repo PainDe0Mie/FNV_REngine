@@ -180,7 +180,7 @@ impl App {
     // Un pilote peut transmettre un chiffre au clavier et la même croix à SDL.
     // L'appui a déjà servi, son relâchement ne doit pas servir une seconde fois.
     pub(crate) fn guard_pad_hotkey(&mut self) {
-        if self.pressed.iter().any(|&k| crate::quick::slot(k).is_some() || k == KeyCode::KeyR) {
+        if self.pressed.iter().any(|&k| crate::quick::slot(k).is_some() || matches!(k, KeyCode::KeyR | KeyCode::Digit2)) {
             self.pad.input.cancel_hotkey();
             self.pad.frame.pointed = None;
             self.pad.frame.binding = false;

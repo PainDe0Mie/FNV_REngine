@@ -107,12 +107,36 @@ pub struct Input {
     pub sprint: bool,
     /// Marche (Verr. Maj) : la vitesse lente du jeu, au lieu de la course par défaut.
     pub walk: bool,
+    /// Part du pas passée en visée ou en garde, à l'allure de marche.
+    pub raised: f32,
     /// Dans l'eau : monter (+1) ou descendre (-1).
     pub rise: f32,
     /// L'inclinaison du regard, en radians : sous l'eau, on nage où l'on regarde.
     pub pitch: f32,
     /// L'altitude de l'eau à la verticale du personnage, s'il y en a.
     pub water: Option<f32>,
+}
+
+/// La visée et la garde franchissent le seuil à mi-course. Compter la partie
+/// du pas au-dessus du seuil, dans les deux sens, même à faible cadence.
+pub fn raised_fraction(before: f32, after: f32) -> f32 {
+    // Ranger l'arme la baisse d'un coup. Garder l'allure du début du pas.
+    if after == 0.0 && before > 0.5 {
+        return 1.0;
+    }
+    let low = before.min(after);
+    let high = before.max(after);
+    if high <= 0.5 { 0.0 } else if low >= 0.5 { 1.0 } else { (high - 0.5) / (high - low) }
+}
+
+impl Input {
+    fn pace(&self, walk: f32, run: f32, boost: f32) -> f32 {
+        if self.raised >= 1.0 {
+            return walk;
+        }
+        let free = if self.walk { walk } else { run } * if self.sprint { boost } else { 1.0 };
+        if self.raised == 0.0 { free } else { free + (walk - free) * self.raised }
+    }
 }
 
 /// La nage. Le plugin n'a gardé aucun de ses réglages, hors la hauteur du saut : ces allures sont les
@@ -252,9 +276,7 @@ impl Player {
 
         // L'eau freine dès le genou.
         let wading = 1.0 - 0.4 * ((depth - 30.0) / 60.0).clamp(0.0, 1.0);
-        let speed = if input.walk { movement.walk } else { movement.run }
-            * if input.sprint { SPRINT_MULT } else { 1.0 }
-            * wading;
+        let speed = input.pace(movement.walk, movement.run, SPRINT_MULT) * wading;
 
         // Le déplacement suit le lacet seul : lever les yeux vers le ciel ne doit pas faire
         // décoller, contrairement à la caméra libre qui avance dans l'axe du regard.
@@ -424,9 +446,7 @@ impl Player {
             sin_pitch * input.forward + input.rise,
         ];
         let length = way.iter().map(|v| v * v).sum::<f32>().sqrt();
-        let pace = movement.run
-            * if input.walk { SWIM_SLOW } else { SWIM_PACE }
-            * if input.sprint { SWIM_HASTE } else { 1.0 };
+        let pace = input.pace(movement.run * SWIM_SLOW, movement.run * SWIM_PACE, SWIM_HASTE);
         way = way.map(|v| v / length.max(1.0) * pace);
         if length < 0.01 {
             way[2] = BUOYANCY;
@@ -945,6 +965,28 @@ mod tests {
         player.step(Ground::Terrain(0.0), &solid, std::f32::consts::FRAC_PI_2, forward, &movement, DT);
         assert!(player.feet[0].abs() < 1e-3, "lacet 90 degrés : on avance vers +Y");
         assert!(player.feet[1] > 0.0);
+    }
+
+    #[test]
+    fn a_sprint_slows_only_for_the_time_spent_aiming() {
+        for hz in [30, 60, 144, 240] {
+            let dt = 1. / hz as f32;
+            for (start, end) in [(0., 1.), (1., 0.)] {
+                let (mut player, movement, solid) = walker(0.);
+                let mut level: f32 = start;
+                for _ in 0..hz / 2 {
+                    let before = level;
+                    level += (end - level).clamp(-dt / 0.2, dt / 0.2);
+                    let input = Input { forward: 1., sprint: true, raised: raised_fraction(before, level), ..Input::default() };
+                    player.step(Ground::Terrain(0.), &solid, 0., input, &movement, dt);
+                }
+                let slow = if end == 1. { 0.4 } else { 0.1 };
+                let expected = slow * movement.walk + (0.5 - slow) * movement.run * SPRINT_MULT;
+                assert!((player.feet[0] - expected).abs() < 0.01, "{hz} Hz, {start} à {end}");
+            }
+        }
+        assert_eq!(raised_fraction(0.25, 0.75), 0.5);
+        assert_eq!(raised_fraction(0.75, 0.0), 1.0);
     }
 
     /// La course est le régime par défaut, la marche demande une touche.

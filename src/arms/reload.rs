@@ -23,6 +23,36 @@ enum Step {
 }
 
 impl App {
+    /// Le geste commence avec un chargeur vide. Les cartouches quittent
+    /// leur pile au même repère que lors d'un rechargement ordinaire.
+    pub(crate) fn change_ammo(&mut self) -> bool {
+        if self.striking() || self.reloading() || self.player.swimming
+            || self.trigger.held || self.mouse_fire || self.pad.firing()
+        {
+            return false;
+        }
+        let Some((_, weapon)) = self.weapon() else { return false };
+        let machine = &mut self.scene.machine;
+        let old = machine.current_ammo();
+        let Some(ammo) = machine.next_ammo(&self.scene.contents) else { return false };
+        if !machine.select_ammo(&self.scene.contents, ammo) {
+            return false;
+        }
+        self.start_reload(&weapon);
+
+        // Remplacer le nom de la cartouche précédente, jamais une autre annonce en cours.
+        let names = &self.scene.contents.names;
+        if let Some(name) = names.get(&ammo).filter(|s| !s.is_empty())
+            && self.notice.as_ref().is_none_or(|(text, since)| {
+                since.elapsed().as_secs() >= 4 || names.get(&old) == Some(text)
+            })
+        {
+            self.notice_mood = crate::game::hud::Mood::Neutral;
+            self.notice = Some((name.clone(), std::time::Instant::now()));
+        }
+        true
+    }
+
     pub(super) fn start_reload(&mut self, weapon: &Weapon) {
         if self.reloading() || weapon.is_thrown() || !self.can_add_round(weapon) {
             return;
@@ -34,7 +64,8 @@ impl App {
 
     fn can_add_round(&self, weapon: &Weapon) -> bool {
         let player = self.scene.machine.player();
-        weapon.ammo != 0 && player.clip < weapon.clip && player.inventory.get(&weapon.ammo).is_some_and(|&n| n > 0)
+        let ammo = self.scene.machine.current_ammo();
+        ammo != 0 && player.clip < weapon.clip && player.inventory.get(&ammo).is_some_and(|&n| n > 0)
     }
 
     /// Le clic termine la cartouche en cours, puis on referme l'arme.
@@ -126,6 +157,110 @@ mod tests {
         app.scene.machine.give(2, rounds);
         app.ready_or_reload();
         app
+    }
+
+    fn with_choices(code: u8) -> App {
+        use crate::formats::esm::{Item, ItemKind};
+        let mut a = gun(code, 8);
+        a.world_loaded = true;
+        a.menu.go_to(crate::Screen::Playing);
+        a.tick_weapon(5.);
+        let data = std::sync::Arc::get_mut(&mut a.scene.contents).unwrap();
+        data.weapons.get_mut(&1).unwrap().ammo_list = 10;
+        data.form_lists.insert(10, vec![2, 4, 5]);
+        for (id, name) in [(2, "A"), (4, "B"), (5, "C")] {
+            data.names.insert(id, name.into());
+            data.items.insert(id, Item { kind: ItemKind::Ammo, weight: 0., value: 1 });
+        }
+        a.scene.machine.give(1, 1);
+        a.scene.machine.give(5, 3);
+        a
+    }
+
+    #[test]
+    fn changing_ammo_returns_the_clip_before_the_gesture_takes_the_new_rounds() {
+        use crate::KeyCode::Digit2;
+        let mut a = with_choices(12);
+        assert_eq!(a.ammo_readout().unwrap(), "6/2");
+        assert!(a.quick_key(Digit2));
+        assert_eq!(a.scene.machine.current_ammo(), 5);
+        assert_eq!(a.scene.machine.player().inventory[&2], 8);
+        assert_eq!(a.ammo_readout().unwrap(), "0/3");
+        assert!(!a.quick_key(Digit2));
+        a.tick_weapon(0.6);
+        assert_eq!(a.ammo_readout().unwrap(), "0/3");
+        a.tick_weapon(0.1);
+        assert_eq!(a.ammo_readout().unwrap(), "3/0");
+        assert_eq!(a.notice.as_ref().unwrap().0, "C");
+        assert!(a.scene.machine.spend(1));
+        assert!(a.quick_key(Digit2));
+        assert_eq!(a.notice.as_ref().unwrap().0, "A");
+        a.tick_weapon(1.);
+        assert_eq!(a.ammo_readout().unwrap(), "6/2");
+        assert_eq!(a.scene.machine.player().inventory[&5], 2);
+    }
+
+    #[test]
+    fn a_single_round_can_be_interrupted_and_resumed_without_returning_to_the_default() {
+        let mut a = with_choices(20);
+        a.notice = Some(("Objet reçu".into(), std::time::Instant::now()));
+        assert!(a.quick_key(crate::KeyCode::Digit2));
+        assert_eq!(a.notice.as_ref().unwrap().0, "Objet reçu");
+        a.tick_weapon(0.75);
+        assert_eq!(a.ammo_readout().unwrap(), "1/2");
+        a.trigger(true);
+        a.trigger(false);
+        a.tick_weapon(2.);
+        assert_eq!(a.ammo_readout().unwrap(), "2/1");
+        a.ready_or_reload();
+        a.tick_weapon(2.);
+        assert_eq!(a.ammo_readout().unwrap(), "3/0");
+        assert_eq!(a.scene.machine.player().inventory[&2], 8);
+    }
+
+    #[test]
+    fn the_console_keeps_room_for_the_selected_rounds_on_return() {
+        let mut a = with_choices(12);
+        assert!(a.quick_key(crate::KeyCode::Digit2));
+        a.tick_weapon(1.);
+        assert_eq!(a.ammo_readout().unwrap(), "3/0");
+        a.add_item_command("5", i32::MAX);
+        assert_eq!(a.ammo_readout().unwrap(), "3/0");
+        a.add_item_command("5", i32::MAX - 3);
+        a.add_item_command("5", 1);
+        a.scene.machine.equip_weapon(0);
+        let player = a.scene.machine.player();
+        assert_eq!((player.weapon, player.clip), (0, 0));
+        assert_eq!(player.inventory[&5], i32::MAX);
+        a.add_item_command("5", 1);
+        a.add_item_command("5", i32::MIN);
+        assert_eq!(a.scene.machine.player().inventory[&5], i32::MAX);
+        a.add_item_command("5", -1);
+        assert_eq!(a.scene.machine.player().inventory[&5], i32::MAX - 1);
+    }
+
+    #[test]
+    fn a_busy_player_cannot_switch_ammo_or_empty_the_clip() {
+        use crate::KeyCode::Digit2;
+        let mut a = with_choices(12);
+        a.menu.go_to(crate::Screen::Pipboy);
+        assert!(!a.quick_key(Digit2));
+        a.menu.go_to(crate::Screen::Playing);
+        a.player.swimming = true;
+        assert!(!a.quick_key(Digit2));
+        a.player.swimming = false;
+        a.mouse_fire = true;
+        assert!(!a.quick_key(Digit2));
+        a.mouse_fire = false;
+        a.console.open = true;
+        assert!(!a.quick_key(Digit2));
+        a.console.open = false;
+        a.scene.machine.set_weapon_out(false);
+        assert!(!a.quick_key(Digit2));
+        a.scene.machine.set_weapon_out(true);
+        assert_eq!(a.ammo_readout().unwrap(), "6/2");
+        assert!(!a.reloading());
+        assert!(a.quick_key(Digit2));
     }
 
     #[test]

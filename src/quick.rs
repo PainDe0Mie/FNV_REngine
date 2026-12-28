@@ -190,10 +190,13 @@ impl App {
 
     pub(crate) fn quick_key(&mut self, key: KeyCode) -> bool {
         self.guard_pad_hotkey();
-        let Some(i) = slot(key) else { return false };
         if !self.world_loaded || !self.in_control() || self.console.open || self.saves.browsing() {
             return false;
         }
+        if key == KeyCode::Digit2 {
+            return self.can_use_quick_item() && self.change_ammo();
+        }
+        let Some(i) = slot(key) else { return false };
         let bag = Carried {
             contents: &self.scene.contents,
             player: self.scene.machine.player(),

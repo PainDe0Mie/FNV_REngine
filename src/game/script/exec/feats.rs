@@ -271,6 +271,26 @@ mod tests {
     }
 
     #[test]
+    fn unloading_the_same_rounds_does_not_count_as_gathering_them_twice() {
+        let mut gather = challenge(1, Aim::Gather, 8.);
+        gather.target = 4;
+        let mut m = machine(vec![gather]);
+        m.weapon_specs.insert(3, (4, 4, 6));
+        m.give(3, 1);
+        m.give(4, 4);
+        for _ in 0..3 {
+            m.equip_weapon(3);
+            assert_eq!(m.reload(), 4);
+            m.equip_weapon(0);
+            assert_eq!(m.player.inventory[&4], 4);
+            assert_eq!(m.player.feats.progress[&1], 4.);
+            assert!(!m.player.feats.done.contains_key(&1));
+        }
+        m.give(4, 4);
+        assert_eq!(m.player.feats.done.get(&1), Some(&1));
+    }
+
+    #[test]
     fn a_challenge_announces_its_progress_then_its_end() {
         let mut m = machine(vec![challenge(1, Aim::Tally(stat::LOCKS), 3.0)]);
         m.tally(stat::LOCKS, 1.0);

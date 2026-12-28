@@ -11,7 +11,7 @@
 //! appel de dessin, et rien du tout une fois ses tessons au repos.
 
 use std::collections::VecDeque;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use super::shaders::{self, ModelVertex};
 use super::world::{self, arsenal, Sway};
@@ -63,11 +63,29 @@ struct Shown {
 }
 
 struct Burst {
+    /// Tant que la fusée ou le détonateur attend, le numéro du corps doit rester le sien.
+    charge: Weak<u32>,
     bodies: Vec<u32>,
     shown: Vec<Shown>,
     /// L'origine de ses sommets, pour qu'ils gardent leur précision au bout de la carte.
     anchor: V,
     moving: bool,
+}
+
+/// Du plus ancien au plus récent, sans sacrifier une charge encore en jeu.
+/// Si tout ne tient pas, garder aussi les autres débris en place.
+fn to_sweep<'a>(wanted: usize, mut free: usize, old: impl Iterator<Item = (&'a Weak<u32>, usize)>) -> Option<Vec<usize>> {
+    let mut ranks = Vec::new();
+    for (i, (charge, slots)) in old.enumerate() {
+        if free >= wanted {
+            break;
+        }
+        if charge.strong_count() == 0 {
+            ranks.push(i);
+            free += slots;
+        }
+    }
+    (free >= wanted).then_some(ranks)
 }
 
 /// Les débris d'un lieu.
@@ -295,7 +313,7 @@ impl Debris {
                 }
             })
             .collect();
-        self.launch(renderer, skins, pieces, RigidBodyMotion { mass: 0.15, friction: 0.55, restitution: 0.25, ..loose() });
+        let _ = self.launch(renderer, skins, pieces, RigidBodyMotion { mass: 0.15, friction: 0.55, restitution: 0.25, ..loose() });
     }
 
     /// Jette des modèles entiers, un corps par forme : os, dents, lambeaux.
@@ -355,7 +373,7 @@ impl Debris {
             }
         }
         let skins = skins.into_iter().map(|(_, skin)| skin).collect();
-        self.launch(renderer, skins, pieces, RigidBodyMotion { mass: 2.0, friction: 0.9, restitution: 0.05, ..loose() });
+        let _ = self.launch(renderer, skins, pieces, RigidBodyMotion { mass: 2.0, friction: 0.9, restitution: 0.05, ..loose() });
     }
 
     /// Lance un modèle entier, d'un seul bloc, et rend son corps : une grenade, une mine.
@@ -369,50 +387,26 @@ impl Debris {
         from: V,
         velocity: V,
         still: bool,
-    ) -> Option<u32> {
-        let mut bounds = None;
-        let mut skins = Vec::new();
-        for sub in model.submeshes.iter().filter(|s| !s.dismember_cap && !s.indices.is_empty()) {
-            sub.positions.iter().for_each(|&p| grown(&mut bounds, p));
-            let vertices = world::build_vertices_swaying(sub, Sway::None);
-            skins.push(Skin {
-                of: vec![0; vertices.len()],
-                vertices,
-                indices: sub.indices.clone(),
-                texture: bust::texture(renderer, vfs, contents, sub.material.diffuse.as_deref()),
-                alpha_threshold: arsenal::threshold(&sub.material),
-                flags: world::material_flags(&sub.material),
-                opacity: world::material_opacity(&sub.material),
-                emissive: world::material_emissive(&sub.material),
-            });
-        }
+    ) -> Option<Arc<u32>> {
+        let (bounds, skins) = Self::rigid(renderer, vfs, contents, by_texture(model, true), self.slots)?;
         let spin = if still { [0.0; 3] } else { [velocity[1] * -0.01, velocity[0] * 0.01, 2.0] };
         let at = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [from[0], from[1], from[2], 1.0]];
-        let piece = Piece { bounds: bounds?, at, velocity, spin };
+        let piece = Piece { bounds, at, velocity, spin };
         let friction = if still { 1.5 } else { 0.6 };
-        self.launch(renderer, skins, vec![piece], RigidBodyMotion { mass: 1.5, friction, restitution: 0.3, ..loose() });
-        self.bursts.back()?.bodies.first().copied()
+        let motion = RigidBodyMotion { mass: 1.5, friction, restitution: 0.3, ..loose() };
+        let burst = self.launch(renderer, skins, vec![piece], motion)?;
+        let body = Arc::new(*burst.bodies.first()?);
+        burst.charge = Arc::downgrade(&body);
+        Some(body)
     }
 
-    /// Reste-t-il de quoi garder ce modèle sans rien balayer ?
-    pub fn has_room(&self, model: &NifModel) -> bool {
-        self.free.len() >= by_texture(model).len().max(1)
-    }
-
-    /// Pose un modèle qui doit rester : un objet jeté. Rend son corps, ou `None` s'il n'y a plus de place.
-    #[allow(clippy::too_many_arguments)]
-    pub fn keep(
-        &mut self,
-        renderer: &mut Renderer,
-        vfs: &VirtualFileSystem,
-        contents: &EsmContents,
-        model: &NifModel,
-        form: u32,
-        at: Matrix,
-        velocity: V,
-    ) -> Option<u32> {
-        let groups = by_texture(model);
-        if groups.is_empty() || self.free.len() < groups.len() {
+    /// Lancer ou déposer un objet utilise un seul corps. Une mine peut avoir
+    /// plus de formes que de places, mais ses formes de même matière se dessinent ensemble.
+    fn rigid(
+        renderer: &mut Renderer, vfs: &VirtualFileSystem, contents: &EsmContents,
+        groups: Vec<Vec<&nif::NifSubMesh>>, room: usize,
+    ) -> Option<((V, V), Vec<Skin>)> {
+        if groups.is_empty() || room < groups.len() {
             return None;
         }
         let mut bounds = None;
@@ -437,9 +431,30 @@ impl Debris {
                 emissive: world::material_emissive(material),
             });
         }
-        let piece = Piece { bounds: bounds?, at, velocity, spin: [0.0; 3] };
-        self.launch(renderer, skins, vec![piece], RigidBodyMotion { mass: 3.0, friction: 0.9, restitution: 0.1, ..loose() });
-        let body = self.bursts.back()?.bodies.first().copied()?;
+        Some((bounds?, skins))
+    }
+
+    /// Reste-t-il de quoi garder ce modèle sans rien balayer ?
+    pub fn has_room(&self, model: &NifModel) -> bool {
+        self.free.len() >= by_texture(model, false).len().max(1)
+    }
+
+    /// Pose un modèle qui doit rester : un objet jeté. Rend son corps, ou `None` s'il n'y a plus de place.
+    #[allow(clippy::too_many_arguments)]
+    pub fn keep(
+        &mut self,
+        renderer: &mut Renderer,
+        vfs: &VirtualFileSystem,
+        contents: &EsmContents,
+        model: &NifModel,
+        form: u32,
+        at: Matrix,
+        velocity: V,
+    ) -> Option<u32> {
+        let (bounds, skins) = Self::rigid(renderer, vfs, contents, by_texture(model, false), self.free.len())?;
+        let piece = Piece { bounds, at, velocity, spin: [0.0; 3] };
+        let motion = RigidBodyMotion { mass: 3.0, friction: 0.9, restitution: 0.1, ..loose() };
+        let body = *self.launch(renderer, skins, vec![piece], motion)?.bodies.first()?;
         self.kept.push((form, body));
         Some(body)
     }
@@ -452,7 +467,9 @@ impl Debris {
     pub fn release(&mut self, renderer: &mut Renderer, form: u32) {
         if let Some(rank) = self.kept.iter().position(|&(other, _)| other == form) {
             let (_, body) = self.kept.remove(rank);
-            self.vanish(renderer, body);
+            if let Some(rank) = self.bursts.iter().position(|b| b.bodies.contains(&body)) {
+                self.remove_burst(renderer, rank);
+            }
         }
     }
 
@@ -466,14 +483,22 @@ impl Debris {
         awake.map(|&(form, body)| (form, body, self.world.model_matrix(body), self.world.bounding_sphere(body).0)).collect()
     }
 
-    /// Où est un morceau lancé, tant qu'il n'a pas été balayé.
-    pub fn whereabouts(&self, body: u32) -> Option<V> {
-        self.bursts.iter().any(|burst| burst.bodies.contains(&body)).then(|| self.world.bounding_sphere(body).0)
+    /// Après un changement de lieu, un autre corps peut déjà porter le même numéro.
+    fn charge_rank(&self, body: &Arc<u32>) -> Option<usize> {
+        self.bursts.iter().position(|b| b.charge.as_ptr() == Arc::as_ptr(body))
+    }
+
+    pub fn whereabouts(&self, body: &Arc<u32>) -> Option<V> {
+        self.charge_rank(body).map(|_| self.world.bounding_sphere(**body).0)
     }
 
     /// Fait disparaître un morceau lancé : la grenade a éclaté.
-    pub fn vanish(&mut self, renderer: &mut Renderer, body: u32) {
-        let Some(rank) = self.bursts.iter().position(|burst| burst.bodies.contains(&body)) else { return };
+    pub fn vanish(&mut self, renderer: &mut Renderer, body: &Arc<u32>) {
+        let Some(rank) = self.charge_rank(body) else { return };
+        self.remove_burst(renderer, rank);
+    }
+
+    fn remove_burst(&mut self, renderer: &mut Renderer, rank: usize) {
         let Some(burst) = self.bursts.remove(rank) else { return };
         for shown in &burst.shown {
             renderer.fill_cast_slot(self.first + shown.slot, None);
@@ -482,17 +507,15 @@ impl Debris {
         burst.bodies.iter().for_each(|&body| self.world.discard(body));
     }
 
-    fn launch(&mut self, renderer: &mut Renderer, skins: Vec<Skin>, pieces: Vec<Piece>, motion: RigidBodyMotion) {
+    fn launch(
+        &mut self, renderer: &mut Renderer, skins: Vec<Skin>, pieces: Vec<Piece>, motion: RigidBodyMotion,
+    ) -> Option<&mut Burst> {
         if pieces.is_empty() || skins.is_empty() || skins.len() > self.slots {
-            return;
+            return None;
         }
-        while self.free.len() < skins.len() {
-            let Some(old) = self.bursts.pop_front() else { return };
-            for shown in &old.shown {
-                renderer.fill_cast_slot(self.first + shown.slot, None);
-                self.free.push(shown.slot);
-            }
-            old.bodies.iter().for_each(|&body| self.world.discard(body));
+        let old = self.bursts.iter().map(|b| (&b.charge, b.shown.len()));
+        for (removed, rank) in to_sweep(skins.len(), self.free.len(), old)?.into_iter().enumerate() {
+            self.remove_burst(renderer, rank - removed);
         }
         let anchor = [pieces[0].at[3][0], pieces[0].at[3][1], pieces[0].at[3][2]];
         let bodies = pieces
@@ -503,7 +526,7 @@ impl Debris {
                 body
             })
             .collect();
-        let mut burst = Burst { bodies, shown: Vec::new(), anchor, moving: true };
+        let mut burst = Burst { charge: Weak::new(), bodies, shown: Vec::new(), anchor, moving: true };
         for skin in skins {
             let Some(slot) = self.free.pop() else { break };
             let (vertices, sphere) = burst.posed(&self.world, &skin);
@@ -526,6 +549,7 @@ impl Debris {
             burst.shown.push(Shown { slot, skin });
         }
         self.bursts.push_back(burst);
+        self.bursts.back_mut()
     }
 
     /// Fait tomber ce qui vole encore, et redessine ce qui a bougé.
@@ -557,14 +581,18 @@ impl Debris {
 }
 
 /// Les formes d'un modèle, par matière : un appel de dessin chacune.
-fn by_texture(model: &NifModel) -> Vec<Vec<&nif::NifSubMesh>> {
+fn by_texture(model: &NifModel, in_order: bool) -> Vec<Vec<&nif::NifSubMesh>> {
+    fn key(s: &nif::NifSubMesh) -> (Option<&str>, u32, u32, u8, u32) {
+        let m = &s.material;
+        (m.diffuse.as_deref(), arsenal::threshold(m).to_bits(), world::material_flags(m), world::material_opacity(m), world::material_emissive(m).to_bits())
+    }
+
     let mut groups: Vec<Vec<&nif::NifSubMesh>> = Vec::new();
     for sub in model.submeshes.iter().filter(|s| !s.dismember_cap && !s.indices.is_empty()) {
-        let key = |s: &nif::NifSubMesh| {
-            let m = &s.material;
-            (m.diffuse.clone(), arsenal::threshold(m).to_bits(), world::material_flags(m), world::material_opacity(m), world::material_emissive(m).to_bits())
-        };
-        match groups.iter_mut().find(|group| key(group[0]) == key(sub)) {
+        // En vol, ne réunir que des formes contiguës, pour garder leur ordre.
+        let n = if in_order { 1 } else { groups.len() };
+        let material = key(sub);
+        match groups.iter_mut().rev().take(n).find(|group| key(group[0]) == material) {
             Some(group) => group.push(sub),
             None => groups.push(vec![sub]),
         }
@@ -633,6 +661,43 @@ mod tests {
                 0.5 * length([u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]])
             })
             .sum()
+    }
+
+    #[test]
+    fn flying_charges_keep_their_slots_until_the_last_owner_leaves() {
+        let body = Arc::new(7);
+        let charge = Arc::downgrade(&body);
+        let shard = Weak::new();
+        let sweep = |n| to_sweep(n, 1, [(&charge, 2), (&shard, 1), (&shard, 3)].into_iter());
+        assert_eq!(sweep(1), Some(vec![]));
+        assert_eq!(sweep(5), Some(vec![1, 2]));
+        assert_eq!(sweep(6), None);
+        drop(body);
+        assert_eq!(sweep(3), Some(vec![0]));
+        assert_eq!(sweep(8), None);
+    }
+
+    #[test]
+    fn an_old_charge_cannot_remove_a_reused_body() {
+        let previous = Arc::new(0);
+        let current = Arc::new(0);
+        let mut debris = Debris::default();
+        debris.bursts.push_back(Burst {
+            charge: Arc::downgrade(&current), bodies: vec![0], shown: Vec::new(), anchor: [0.; 3], moving: true,
+        });
+        assert_eq!(debris.charge_rank(&previous), None);
+        assert_eq!(debris.charge_rank(&current.clone()), Some(0));
+    }
+
+    #[test]
+    fn a_mine_can_have_more_shapes_than_slots() {
+        let shape = nif::NifSubMesh { indices: vec![0, 1, 2], ..Default::default() };
+        let mut model = NifModel { submeshes: vec![shape; 37], ..Default::default() };
+        model.submeshes[12].material.alpha_threshold = Some(0.5);
+
+        let counts = |in_order| by_texture(&model, in_order).iter().map(Vec::len).collect::<Vec<_>>();
+        assert_eq!(counts(true), [12, 1, 24]);
+        assert_eq!(counts(false), [36, 1]);
     }
 
     #[test]

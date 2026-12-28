@@ -373,18 +373,39 @@ impl App {
         }
         let Some((eye, forward)) = self.sight() else { return };
 
+        self.fire_from(form, weapon, eye, forward, late);
+    }
+
+    fn fire_from(
+        &mut self, form: u32, weapon: Weapon, eye: [f32; 3], forward: [f32; 3], late: Option<f32>,
+    ) {
         let thrown = weapon.is_thrown();
-        if thrown && !self.scene.machine.throw_weapon(form, 0.) {
+        if thrown && self.scene.machine.throws_left(form) == 0 {
             return;
         }
         let uses_ammo = !thrown && weapon.ammo != 0;
-        if uses_ammo && !self.scene.machine.spend(weapon.ammo_use) {
+        if uses_ammo && self.scene.machine.player().clip < weapon.ammo_use {
             // Chargeur vide : le clic de la détente, puis le rechargement s'il reste de quoi.
             self.audio.play_at(weapon.sound_empty, eye);
             self.trigger.cooldown = DEFAULT_INTERVAL;
             self.start_reload(&weapon);
             return;
         }
+        // Une charge doit obtenir son corps avant que la main ou le chargeur se vide.
+        // Sans modèle ou sans place, elle ne devient pas non plus une balle instantanée.
+        let data = self.scene.contents.clone();
+        let lobbed = data.charges.get(&weapon.projectile)
+            .filter(|c| c.lobbed && data.forms_by_name.get("weapnvdetonator") != Some(&form));
+        if lobbed.is_some() && !self.launch_explosive(form, &weapon, eye, forward, 0.) {
+            self.trigger.cooldown = DEFAULT_INTERVAL;
+            return;
+        }
+        let paid = if thrown {
+            self.scene.machine.throw_weapon(form, 0.)
+        } else {
+            !uses_ammo || self.scene.machine.spend(weapon.ammo_use)
+        };
+        debug_assert!(paid);
         self.scene.machine.weapon_fired(form);
         let cadence = if weapon.automatic { self.scene.machine.cadence(form) } else { 1.0 };
         if !thrown {
@@ -408,10 +429,12 @@ impl App {
 
         let player = self.scene.machine.player_form();
         // Un seul relevé par victime, même pour une décharge de chevrotine.
-        let data = self.scene.contents.clone();
         let mut poses = HashMap::new();
         let projectiles = if thrown { 1 } else { weapon.projectiles };
-        if self.launch_explosive(form, &weapon, eye, forward, spread) {
+        if lobbed.is_some_and(|c| c.remote) {
+            self.scene.machine.offer_detonator(data.forms_by_name.get("weapnvdetonator").copied().unwrap_or(0));
+        }
+        if lobbed.is_some() || self.launch_explosive(form, &weapon, eye, forward, spread) {
             self.apply_script_effects();
             if uses_ammo && self.scene.machine.player().clip < weapon.ammo_use {
                 self.start_reload(&weapon);
@@ -473,9 +496,6 @@ impl App {
             let speed = if charge.proximity > 1.0 { 160.0 } else { charge.speed };
             // Un peu au-dessus du regard, comme on lance.
             let velocity = std::array::from_fn(|k| forward[k] * speed + if k == 2 { speed * 0.12 } else { 0.0 });
-            if charge.remote {
-                self.scene.machine.offer_detonator(data.forms_by_name.get("weapnvdetonator").copied().unwrap_or(0));
-            }
             return self.launch(weapon.projectile, form, player, from, velocity, from, 0);
         }
         for shot in 0..weapon.projectiles {
@@ -748,7 +768,8 @@ impl App {
             return None;
         }
         let player = self.scene.machine.player();
-        let reserve = player.inventory.get(&weapon.ammo).copied().unwrap_or(0).max(0);
+        let ammo = self.scene.machine.current_ammo();
+        let reserve = player.inventory.get(&ammo).copied().unwrap_or(0).max(0);
         Some(format!("{}/{}", player.clip, reserve))
     }
 }
@@ -964,6 +985,36 @@ mod tests {
         let distance = hit([-50., 0., 198.], way).unwrap();
         assert!((distance - 50. * 2f32.sqrt()).abs() < 0.001);
         assert_eq!(hit([-50., 0., 258.], way), None);
+    }
+
+    #[test]
+    fn a_charge_without_a_model_never_leaves_the_hand_or_the_magazine() {
+        use crate::formats::esm::explosion::Charge;
+        for thrown in [true, false] {
+            let mut data = EsmContents::default();
+            let weapon = Weapon {
+                anim_type: if thrown { 10 } else { 4 }, projectile: 7, ammo: if thrown { 0 } else { 2 }, clip: 5, ammo_use: 1, ..Default::default()
+            };
+            data.weapons.insert(1, weapon.clone());
+            data.charges.insert(7, Charge { lobbed: true, remote: true, ..Default::default() });
+            data.forms_by_name.insert("weapnvdetonator".into(), 8);
+            let mut app = App::new(crate::Options::default());
+            app.scene.machine = crate::game::script::Machine::load(&data);
+            app.scene.contents = std::sync::Arc::new(data);
+            let m = &mut app.scene.machine;
+            m.give(1, 1);
+            m.equip_weapon(1);
+            if !thrown {
+                m.give(2, 5);
+                assert_eq!(m.reload(), 5);
+            }
+            app.fire_from(1, weapon, [0.; 3], [1., 0., 0.], None);
+            let m = &app.scene.machine;
+            assert_eq!(m.throws_left(1), 1);
+            assert_eq!(m.player().clip, if thrown { 0 } else { 5 });
+            assert_eq!(m.throws_left(8), 0);
+            assert!(app.charges.is_empty());
+        }
     }
 
     #[test]

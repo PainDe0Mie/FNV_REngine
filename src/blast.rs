@@ -39,7 +39,7 @@ pub(crate) struct Live {
     weapon: u32,
     place: u32,
     /// Son corps parmi les débris du lieu, s'il rebondit.
-    body: Option<u32>,
+    body: Option<std::sync::Arc<u32>>,
     from: V3,
     at: V3,
     age: f32,
@@ -316,7 +316,7 @@ impl App {
                 return false;
             }
             live.age += dt;
-            let Some(body) = live.body else {
+            let Some(body) = live.body.as_ref() else {
                 // Une roquette : sa flamme avance, puis elle touche.
                 live.puff -= dt;
                 if live.puff <= 0.0 && live.age < live.lands && live.charge.speed < 8_000.0 {
@@ -375,7 +375,7 @@ impl App {
         self.charges = going;
         for live in gone {
             if let (Some(body), Some(renderer)) = (live.body, self.renderer.as_mut()) {
-                self.scene.wreckage().0.vanish(renderer, body);
+                self.scene.wreckage().0.vanish(renderer, &body);
             }
             self.detonate(live.charge.explosion, live.at, live.by, live.weapon, live.struck);
             self.apply_script_effects();

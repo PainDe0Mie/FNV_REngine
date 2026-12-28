@@ -19,8 +19,10 @@ impl Machine {
     /// Changer d'arme vide le chargeur dans le sac : les balles d'une arme ne vont pas dans une
     /// autre, et c'est ce que fait le jeu.
     pub fn equip_weapon(&mut self, weapon: u32) {
-        self.unload();
         if self.player.weapon != weapon {
+            if !self.unload() {
+                return;
+            }
             self.pick_best(weapon);
         }
         let before = std::mem::replace(&mut self.player.weapon, weapon);
@@ -82,13 +84,70 @@ impl Machine {
         (worn + self.body.threshold).max(0.0)
     }
 
-    /// Remet les balles du chargeur dans le sac.
-    fn unload(&mut self) {
-        let clip = std::mem::take(&mut self.player.clip);
-        let ammo = self.weapon_specs.get(&self.player.weapon).map_or(0, |s| s.1);
-        if clip > 0 && ammo != 0 {
-            self.give(ammo, clip as i32);
+    /// Le choix de la partie survit à la dernière balle et au rechargement.
+    /// Zéro dans une ancienne partie désigne la cartouche d'origine.
+    pub fn current_ammo(&self) -> u32 {
+        if self.player.ammo != 0 {
+            self.player.ammo
+        } else {
+            self.weapon_specs.get(&self.player.weapon).map_or(0, |s| s.1)
         }
+    }
+
+    /// Les autres cartouches permettant au moins un tir, en reprenant après celle en cours.
+    fn other_rounds(&self, esm: &EsmContents) -> Vec<u32> {
+        let p = &self.player;
+        let Some(gun) = esm.weapons.get(&p.weapon) else { return Vec::new() };
+        let need = gun.ammo_use.max(1);
+        if !p.weapon_out || gun.ammo_list == 0 || gun.clip < need || esm.concealed.contains(&p.weapon)
+            || !p.inventory.get(&p.weapon).is_some_and(|&n| n > 0) || !self.usable(p.weapon)
+        {
+            return Vec::new();
+        }
+        let mut choices = esm.ammo_options(gun, self.ammo_additions(gun.ammo_list));
+        let current = self.current_ammo();
+        if let Some(i) = choices.iter().position(|&id| id == current) {
+            choices.rotate_left(i + 1);
+            choices.pop();
+        } else if p.clip != 0 {
+            // Le contenu du chargeur ne peut pas être réinterprété comme une autre munition.
+            return Vec::new();
+        }
+        choices.retain(|id| p.inventory.get(id).is_some_and(|&n| n.max(0) as u32 >= need));
+        choices
+    }
+
+    pub fn next_ammo(&self, esm: &EsmContents) -> Option<u32> {
+        self.other_rounds(esm).first().copied()
+    }
+
+    /// Choisit la cartouche, sans prélever les balles du prochain rechargement.
+    pub fn select_ammo(&mut self, esm: &EsmContents, ammo: u32) -> bool {
+        if !self.other_rounds(esm).contains(&ammo) || !self.unload() {
+            return false;
+        }
+        let original = self.weapon_specs.get(&self.player.weapon).is_some_and(|s| s.1 == ammo);
+        self.player.ammo = if original { 0 } else { ammo };
+        true
+    }
+
+    /// Vérifier la restitution complète avant de toucher au chargeur.
+    fn unload(&mut self) -> bool {
+        if self.player.clip == 0 {
+            return true;
+        }
+        let ammo = self.current_ammo();
+        let held = self.player.inventory.get(&ammo).copied().unwrap_or(0);
+        let Ok(count) = i32::try_from(self.player.clip) else { return false };
+        let Some(total) = held.checked_add(count) else { return false };
+        if ammo == 0 || held < 0 {
+            return false;
+        }
+        // C'est une restitution, pas un ramassage. Ne pas déclencher OnAdd
+        // ni avancer un défi en remettant la même cartouche dans le sac.
+        self.player.clip = 0;
+        self.player.inventory.insert(ammo, total);
+        true
     }
 
     /// Ce que les scripts ont ajouté à cette liste de munitions. Les DLC y versent les leurs en jeu.
@@ -123,7 +182,8 @@ impl Machine {
 
     /// Transfère au plus `limit` cartouches, sans réserver celles du geste suivant.
     pub(crate) fn load_rounds(&mut self, limit: u32) -> u32 {
-        let Some(&(kind, ammo, clip)) = self.weapon_specs.get(&self.player.weapon) else { return 0 };
+        let Some(&(kind, _, clip)) = self.weapon_specs.get(&self.player.weapon) else { return 0 };
+        let ammo = self.current_ammo();
         if kind == 13 || ammo == 0 {
             return 0;
         }
@@ -287,6 +347,94 @@ impl Machine {
 mod tests {
     use super::super::Machine;
     use crate::formats::esm::{Armor, EsmContents};
+
+    fn cartridges() -> (EsmContents, Machine) {
+        use crate::formats::esm::{Item, ItemKind, Weapon};
+        let mut esm = EsmContents::default();
+        for ammo in [7, 8, 9] {
+            esm.items.insert(ammo, Item { kind: ItemKind::Ammo, weight: 0., value: 1 });
+        }
+        esm.form_lists.insert(10, vec![7, 8]);
+        for (id, list) in [(1, 10), (2, 0)] {
+            esm.weapons.insert(id, Weapon {
+                anim_type: 4, ammo: 7, ammo_list: list, clip: 4, ammo_use: 2, ..Default::default()
+            });
+        }
+        let mut m = Machine::load(&esm);
+        for id in [1, 2, 7, 8, 9] {
+            m.give(id, if id < 3 { 1 } else { 6 });
+        }
+        m.equip_weapon(1);
+        (esm, m)
+    }
+
+    #[test]
+    fn changing_rounds_returns_each_clip_to_its_own_stack() {
+        let (esm, mut m) = cartridges();
+        assert_eq!(m.reload(), 4);
+        assert!(m.spend(2));
+        assert_eq!(m.next_ammo(&esm), Some(8));
+        assert!(m.select_ammo(&esm, 8));
+        assert_eq!((m.player.clip, m.player.inventory[&7], m.player.inventory[&8]), (0, 4, 6));
+        assert_eq!(m.load_rounds(1), 1);
+        m.equip_weapon(1);
+        assert_eq!((m.current_ammo(), m.player.clip), (8, 1));
+        assert_eq!(m.load_rounds(1), 1);
+        assert!(m.spend(2));
+        assert_eq!(m.current_ammo(), 8);
+        assert_eq!(m.reload(), 4);
+        m.equip_weapon(2);
+        assert_eq!((m.current_ammo(), m.player.clip), (7, 0));
+        assert_eq!((m.player.inventory[&7], m.player.inventory[&8]), (4, 4));
+        assert!(!m.select_ammo(&esm, 8));
+    }
+
+    #[test]
+    fn a_saved_clip_keeps_the_rounds_added_by_a_script() {
+        let (esm, mut m) = cartridges();
+        m.talk.form_lists.add(10, 9);
+        assert_eq!(m.reload(), 4);
+        assert!(m.spend(2));
+        assert!(m.select_ammo(&esm, 9));
+        assert_eq!(m.load_rounds(3), 3);
+
+        let bytes = serde_json::to_vec(&m.snapshot()).unwrap();
+        let mut loaded = Machine::load(&esm);
+        loaded.restore(serde_json::from_slice(&bytes).unwrap());
+        loaded.check_ammo(&esm);
+        assert_eq!((loaded.current_ammo(), loaded.player.clip), (9, 3));
+        assert_eq!((loaded.player.inventory[&7], loaded.player.inventory[&9]), (4, 3));
+        assert!(loaded.spend(2));
+        assert!(loaded.select_ammo(&esm, 7));
+        assert_eq!(loaded.reload(), 4);
+        assert_eq!((loaded.player.ammo, loaded.player.clip), (0, 4));
+        assert_eq!((loaded.player.inventory[&8], loaded.player.inventory[&9]), (6, 4));
+    }
+
+    #[test]
+    fn only_a_compatible_full_shot_can_replace_the_current_rounds() {
+        let (esm, mut m) = cartridges();
+        m.give(8, -5);
+        assert_eq!(m.reload(), 4);
+        let before = m.player.inventory.clone();
+        assert_eq!(m.next_ammo(&esm), None);
+        for bad in [0, 7, 8, 9, 10] {
+            assert!(!m.select_ammo(&esm, bad));
+        }
+        assert_eq!(m.player.inventory, before);
+        assert_eq!((m.current_ammo(), m.player.clip), (7, 4));
+        m.talk.form_lists.add(10, 9);
+        assert_eq!(m.next_ammo(&esm), Some(9));
+        assert!(m.select_ammo(&esm, 9));
+        assert_eq!(m.next_ammo(&esm), Some(7));
+        assert!(m.select_ammo(&esm, 7));
+        assert_eq!((m.player.ammo, m.current_ammo()), (0, 7));
+        assert!(m.select_ammo(&esm, 9));
+        assert_eq!(m.load_rounds(1), 1);
+        m.give(1, -1);
+        assert_eq!((m.current_ammo(), m.player.clip), (0, 0));
+        assert_eq!(m.player.inventory[&9], 6);
+    }
 
     /// Une tenue remplace l'autre, un chapeau s'y ajoute, et ce qui quitte le sac ne protège plus.
     #[test]

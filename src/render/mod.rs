@@ -2895,6 +2895,7 @@ impl Renderer {
             self.temporal.upscaling = upscaling;
             self.temporal.forget();
             self.targets.take();
+            self.reel.take();
             fsr3::sweep();
         }
     }
@@ -4889,10 +4890,16 @@ impl Renderer {
         if suboptimal { Err(FrameError::Outdated) } else { Ok(calls) }
     }
 
-    pub fn render(&mut self, preview: bool) -> Result<(), FrameError> {
-        if self.temporal.upscaling && !self.fsr3_available() {
+    fn refresh_filter(&mut self) -> bool {
+        let refused = self.temporal.upscaling && !self.fsr3_available();
+        if refused {
             self.set_scale(self.scale, self.requested_smoothing);
         }
+        refused
+    }
+
+    pub fn render(&mut self, preview: bool) -> Result<(), FrameError> {
+        self.refresh_filter();
         let anew = self.targets.get().is_none();
         self.begin_phase((self.config.width, self.config.height), anew);
         self.cull_and_upload_instances(preview, 0.0);
@@ -4932,17 +4939,37 @@ impl Renderer {
         if suboptimal { Err(FrameError::Outdated) } else { Ok(()) }
     }
 
+    // Hors écran il n'y aura pas forcément d'image suivante. Si FSR 3 refuse
+    // le calcul, refaire la prise entière sur des cibles neuves, une seule fois.
+    fn with_fallback<T>(&mut self, mut draw: impl FnMut(&mut Self) -> Result<T, &'static str>) -> Result<T, &'static str> {
+        self.refresh_filter();
+        let first = draw(self);
+        if first.is_err() && self.refresh_filter() {
+            self.offscreen.check()?;
+            return draw(self);
+        }
+        first
+    }
+
+    fn end_offscreen_phase(&mut self) -> Result<(), &'static str> {
+        if self.temporal.upscaling && !self.fsr3_available() {
+            return Err("échec du filtre FSR 3");
+        }
+        self.end_phase();
+        Ok(())
+    }
+
     /// Conserver le cadrage de la partie même si la lecture de la miniature
     /// ou la mesure échoue. Ne plus soumettre de travail à une carte perdue.
     fn outside_view<T>(
         &mut self, width: u32, height: u32,
-        draw: impl FnOnce(&mut Self) -> Result<T, &'static str>,
+        mut draw: impl FnMut(&mut Self) -> Result<T, &'static str>,
     ) -> Result<T, &'static str> {
         self.offscreen.check()?;
         let previous = self.camera.aspect;
         self.camera.aspect = width as f32 / height as f32;
         self.write_camera_uniform();
-        let result = self.apart(draw);
+        let result = self.with_fallback(|r| r.apart(&mut draw));
         self.camera.aspect = previous;
         if self.offscreen.check().is_ok() {
             self.write_camera_uniform();
@@ -4982,7 +5009,7 @@ impl Renderer {
         // Un rappel par soumission, dans l'ordre de la file. Le canal sert
         // pour toute la série, y compris si le pilote finit deux images d'un coup.
         let (send, done) = std::sync::mpsc::channel();
-        let run = |renderer: &mut Self| {
+        let run = |renderer: &mut Self| -> Result<_, &'static str> {
             let start = Instant::now();
             renderer.begin_phase((width, height), false);
             renderer.cull_and_upload_instances(false, 0.0);
@@ -4998,16 +5025,16 @@ impl Renderer {
             let commands = encoder.finish();
             let encoded = Instant::now();
             renderer.queue.submit(std::iter::once(commands));
-            renderer.end_phase();
+            renderer.end_offscreen_phase()?;
             let send = send.clone();
             renderer.queue.on_submitted_work_done(move || {
                 let _ = send.send(());
             });
-            [selected - start, encoded - selected, encoded.elapsed()]
+            Ok([selected - start, encoded - selected, encoded.elapsed()])
         };
 
         // Une image d'échauffement : la première paie la montée des textures dans le cache GPU.
-        run(self);
+        run(self)?;
         self.offscreen.wait(&self.device, &done)?;
 
         // Le processeur et la carte travaillent en parallèle. Isoler les attentes
@@ -5028,7 +5055,7 @@ impl Renderer {
                 self.offscreen.wait(&self.device, &done)?;
                 wait += t.elapsed();
             }
-            let sample = run(self);
+            let sample = run(self)?;
             let submitted = Instant::now();
             // Une fois la file remplie, l’intervalle entre deux envois montre
             // aussi les ralentissements quand la carte peine à suivre.
@@ -5055,6 +5082,11 @@ impl Renderer {
         let elapsed = start.elapsed();
         let average = |cost: Duration| cost.as_secs_f64() * 1000.0 / f64::from(frames);
         let [selection, encoding, submit] = costs.map(average);
+        let scene = targets.layers.depth.texture().size();
+        println!(
+            "[Mesure] Scène {} × {} ({} %), sortie {width} × {height}.",
+            scene.width, scene.height, self.scale.percent(),
+        );
         println!(
             "[Mesure] Temps en ms/image, sélection et envoi {selection:.3}, encodage {encoding:.3}, \
              soumission {submit:.3}, attente explicite {:.3}. Pic hors attente explicite de {:.3} ms à l'image {}.",
@@ -5089,10 +5121,15 @@ impl Renderer {
     /// ce qu'afficherait la fenêtre. C'est la seule façon de voir une traînée sur une capture.
     pub fn render_to_reel(&mut self, width: u32, height: u32) -> Result<Vec<u8>, &'static str> {
         self.offscreen.check()?;
-        let targets = self.reel.take().unwrap_or_else(|| self.make_targets(width, height));
-        let result = self.capture(width, height, &targets, 1, false);
-        self.reel = Some(targets);
-        result
+        self.with_fallback(|r| {
+            let targets = r.reel.take().unwrap_or_else(|| {
+                r.temporal.restart();
+                r.make_targets(width, height)
+            });
+            let result = r.capture(width, height, &targets, 1, false);
+            r.reel = Some(targets);
+            result
+        })
     }
 
     fn capture(&mut self, width: u32, height: u32, targets: &Targets, phases: u32, preview: bool) -> Result<Vec<u8>, &'static str> {
@@ -5138,7 +5175,7 @@ impl Renderer {
             self.encode_scene(&mut encoder, targets);
             self.encode_post(&mut encoder, targets, None);
             self.queue.submit(std::iter::once(encoder.finish()));
-            self.end_phase();
+            self.end_offscreen_phase()?;
             self.begin_phase(size, false);
             self.write_camera_uniform();
             self.write_beyond_uniforms();
@@ -5170,7 +5207,7 @@ impl Renderer {
             wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
         );
         self.queue.submit(std::iter::once(encoder.finish()));
-        self.end_phase();
+        self.end_offscreen_phase()?;
 
         let slice = buffer.slice(..);
         let (tx, rx) = std::sync::mpsc::channel();

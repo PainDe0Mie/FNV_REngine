@@ -164,7 +164,9 @@ impl Engine {
         let (bridge, backend_interface) = ffx::ffx_get_interface_wgpu(device);
         let mut context = FfxFsr3UpscalerContext::default();
         let description = FfxFsr3UpscalerContextDescription {
-            max_render_size: render,
+            // Le filtre crée ses niveaux à demi-taille par division entière.
+            // Garder leur allocation non vide même sur une fenêtre d'un pixel.
+            max_render_size: FfxDimensions2D { width: render.width.max(2), height: render.height.max(2) },
             max_upscale_size: output,
             flags: FFX_FSR3UPSCALER_ENABLE_HIGH_DYNAMIC_RANGE | FFX_FSR3UPSCALER_ENABLE_AUTO_EXPOSURE,
             fp_message: None,
@@ -248,6 +250,16 @@ mod tests {
     #[test]
     fn a_stronger_upscale_asks_for_more_offsets() {
         assert_eq!([1920, 1280, 960].map(|width| phases(width, 1920)), [8, 18, 32]);
+    }
+
+    #[test]
+    fn one_pixel_still_allows_the_half_resolution_levels() {
+        let Some(gpu) = crate::render::Gpu::with(features) else { return };
+        if !available(&gpu.device) {
+            return;
+        }
+        let strip = FfxDimensions2D { width: 65, height: 1 };
+        let _context = Engine::new(&gpu.device, strip, strip).unwrap();
     }
 
     #[test]

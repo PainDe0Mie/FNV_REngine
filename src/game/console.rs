@@ -70,6 +70,8 @@ pub enum Cmd {
     Membre(u32, Option<f32>),
     /// Tenir une touche enfoncée un moment, comme au clavier.
     Touche(winit::keyboard::KeyCode, f32),
+    /// La même, qui reste enfoncée : de quoi faire marcher le joueur pendant un plan filmé.
+    Tenir(winit::keyboard::KeyCode),
     /// Poser la souris, en parts de l'écran.
     Souris(f32, f32),
     /// Le bouton gauche, là où est la souris, dans un écran ouvert.
@@ -330,7 +332,7 @@ pub fn parse(line: &str) -> Result<Cmd, String> {
         }
 
         "vats" | "svav" => Ok(Cmd::Touche(winit::keyboard::KeyCode::KeyV, 0.)),
-        "touche" | "tapkey" => {
+        "touche" | "tapkey" | "tenir" => {
             use winit::keyboard::KeyCode::*;
             let name = args.first().ok_or("touche <nom> [secondes], par exemple touche e.")?.to_lowercase();
             let (_, code) = [
@@ -344,6 +346,9 @@ pub fn parse(line: &str) -> Result<Cmd, String> {
             .into_iter()
             .find(|(known, _)| *known == name)
             .ok_or_else(|| format!("Touche inconnue : '{name}'."))?;
+            if verb.eq_ignore_ascii_case("tenir") {
+                return Ok(Cmd::Tenir(code));
+            }
             let time = if args.len() > 1 { number(1, "la durée")?.clamp(0.0, 60.0) } else { 0.0 };
             Ok(Cmd::Touche(code, time))
         }
@@ -712,6 +717,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("getav <membre>", "lire la santé d'un membre, par exemple getav PerceptionCondition"),
     ("vats", "visée (V) : cible gauche/droite, membre haut/bas, Entrée attaque, E joue la file"),
     ("touche <nom> [s]", "tenir une touche enfoncée : touche e, touche d 0,5"),
+    ("tenir <nom>", "la garder enfoncée jusqu'à ce qu'on y appuie"),
     ("souris <x> <y>", "poser la souris, de 0 à 1 sur chaque axe"),
     ("devant <numéro>", "se poser devant une porte, un coffre, quelqu'un"),
     ("portrait <numéro> [distance] [angle]", "face au visage de quelqu'un de proche"),

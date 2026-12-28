@@ -45,6 +45,7 @@
 //!   --include-disabled       inclure les références désactivées dans le plugin
 //!   --screenshot <fic.png>   rend une image hors écran puis quitte
 //!   --film <n> <°/s> <u/s>   avec --screenshot : n images successives, caméra en mouvement
+//!   --travelling <fichier>  avec --screenshot : un plan, la caméra passant par les points donnés
 //!   --avance <secondes>      joue n secondes d'animation avant la capture
 //!   --ao <force>             occlusion ambiante : 0 l'éteint, 1 la laisse physique (défaut 1)
 //!   --ao-debug               affiche l'occlusion seule, en niveaux de gris
@@ -94,6 +95,7 @@ mod playback;
 mod craft;
 mod mend;
 mod trade;
+mod travelling;
 mod vats;
 mod voyage;
 mod wheel;
@@ -207,6 +209,8 @@ struct Options {
     /// Une suite d'images de jeu au lieu d'une capture : leur nombre, puis ce que la caméra tourne
     /// (degrés) et avance (unités) par seconde.
     film: Option<(u32, f32, f32)>,
+    /// Le trajet d'un plan (`--travelling`) ; voir [`travelling`].
+    travelling: Option<travelling::Track>,
     /// Nombre d'images à chronométrer hors écran, au lieu d'afficher la fenêtre.
     bench: Option<u32>,
     /// Force de l'occlusion ambiante au démarrage. La console peut la changer ensuite.
@@ -307,6 +311,7 @@ impl Default for Options {
             world: WorldConfig::default(),
             screenshot: None,
             film: None,
+            travelling: None,
             bench: None,
             size: (1280, 720),
             camera_pos: None,
@@ -477,6 +482,13 @@ fn parse_args(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<Opti
                 let count = parse_i32(next("--film")?, "--film")?.clamp(1, 999) as u32;
                 opts.film = Some((count, parse_f32(next("--film")?, "--film")?, parse_f32(next("--film")?, "--film")?));
             }
+            "--travelling" => {
+                let track = travelling::Track::read(std::path::Path::new(&next("--travelling")?))?;
+                // Le monde se charge autour du premier point.
+                let (position, look) = track.start();
+                (opts.camera_pos, opts.camera_look) = (Some(position), Some(look));
+                opts.travelling = Some(track);
+            }
             "--bench" => opts.bench = Some(parse_i32(next("--bench")?, "--bench")?.max(1) as u32),
             "--camera" => {
                 let x = parse_f32(next("--camera")?, "--camera")?;
@@ -645,6 +657,8 @@ OPTIONS
   --screenshot <fic.png>   rend une image hors écran puis quitte
   --film <n> <°/s> <u/s>   avec --screenshot : n images successives à 60 par seconde,
                            la caméra tournant et avançant à ces vitesses
+  --travelling <fichier>   avec --screenshot : un plan à 30 images par seconde. Un point
+                           par ligne : secondes x y z lacet tangage [champ] [heure]
   --avance <secondes>      joue ce nombre de secondes d'animation avant la capture,
                            pour voir bouger ce qui bouge (défaut : 0)
   --size <l> <h>           taille de la fenêtre ou de la capture (défaut : 1280 720)
@@ -2722,6 +2736,9 @@ impl App {
                 self.play_for(seconds);
                 self.pressed.remove(&code);
             }
+            Cmd::Tenir(code) => {
+                self.pressed.insert(code);
+            }
             Cmd::Souris(x, y) => {
                 let Some(renderer) = self.renderer.as_ref() else { return };
                 let canvas = render::ui::canvas_size(renderer.size.width, renderer.size.height);
@@ -4142,6 +4159,17 @@ impl App {
         bench::report("Jeu et préparation de l’interface", times);
     }
 
+    /// Ce que demande la ligne de commande : une image, une suite d'images ou un plan.
+    fn expose(&mut self, path: &std::path::Path) {
+        if let Some(track) = self.opts.travelling.clone() {
+            self.shoot(&track, path);
+        } else if let Some((count, turn, walk)) = self.opts.film {
+            self.film(path, count, turn, walk);
+        } else if let Some(renderer) = self.renderer.as_mut() {
+            command_result(save_screenshot(renderer, path, self.opts.size));
+        }
+    }
+
     /// Enregistre `count` images de jeu successives, `nom_000.png` et suivantes. Une capture seule
     /// ne montre ni traînée ni scintillement : il faut les voir s'enchaîner.
     fn film(&mut self, path: &std::path::Path, count: u32, turn: f32, walk: f32) {
@@ -4414,11 +4442,7 @@ impl App {
                 self.tick_vigor(0.0);
                 self.tick_reflectron(0.0);
                 self.refresh_interface();
-                if let Some((count, turn, walk)) = self.opts.film {
-                    self.film(&path, count, turn, walk);
-                } else if let Some(renderer) = self.renderer.as_mut() {
-                    command_result(save_screenshot(renderer, &path, self.opts.size));
-                }
+                self.expose(&path);
                 event_loop.exit();
                 return;
             }
@@ -5030,10 +5054,7 @@ impl ApplicationHandler for App {
                     self.scene.sync_cast(renderer, self.dialogue.as_ref());
                     advance_animation(renderer, self.scene.cast_with_scenery(self.scene.here), hour, self.opts.advance);
                 }
-                match self.opts.film {
-                    Some((count, turn, walk)) => self.film(&path, count, turn, walk),
-                    None => command_result(save_screenshot(renderer, &path, self.opts.size)),
-                }
+                self.expose(&path);
             }
             if let Some(frames) = self.opts.bench {
                 self.time_game(frames);

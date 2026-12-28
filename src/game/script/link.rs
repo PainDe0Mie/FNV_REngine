@@ -287,12 +287,17 @@ impl<'a> Linker<'a> {
         // Les arguments se lisent toujours comme des arguments, quel que soit le contexte de
         // l'appel qui les porte.
         // Les visages d'un Securitron sont des mots, dont deux nomment aussi quelqu'un : Victor et M. House.
-        let faces = matches!(self.vocabulary.look_up(name), Some((Func::SetSecuritronExpression, _)));
+        let called = self.vocabulary.look_up(name).map(|(func, _)| func);
+        let faces = called == Some(Func::SetSecuritronExpression);
+        // Un axe aussi est un mot : Lonesome Road et Old World Blues ont chacun un objet nommé « z », et
+        // plus aucun script du jeu ne tournait ni n'élevait rien dès qu'une des deux était là.
+        let turns = matches!(called, Some(Func::SetPos | Func::SetAngle | Func::Rotate | Func::GetPos));
+        let axis = |name: &str| matches!(name, "x" | "y" | "z" | "X" | "Y" | "Z");
         let args: Vec<Code> = args
             .iter()
             .enumerate()
             .map(|(i, a)| match a {
-                parse::Expr::Name { target: None, name, .. } if faces && i > 0 => Code::Word(name.clone()),
+                parse::Expr::Name { target: None, name, .. } if faces && i > 0 || turns && i == 0 && axis(name) => Code::Word(name.clone()),
                 _ => self.code(a, scope, Position::Argument),
             })
             .collect();

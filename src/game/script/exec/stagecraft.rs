@@ -310,6 +310,21 @@ mod tests {
         assert!(m.is_veiled(7) && m.broadcasts(8) == Some(false));
     }
 
+    /// Une ligne de console ou de script tourne quelqu'un, sans le bouger.
+    #[test]
+    fn a_script_turns_someone_on_the_spot() {
+        let mut esm = EsmContents::default();
+        // Les extensions ont chacune leur objet « z ».
+        esm.forms_by_name.extend([("guard".into(), 0x50), ("z".into(), 0x60)]);
+        let mut m = Machine::load(&esm);
+        let at = esm::Standing { place: 0, position: [1.0, 2.0, 3.0], yaw: 0.5 };
+        m.post(0x50, at);
+        m.run_line(&esm, "guard.setangle z 90").unwrap();
+        let [Effect::Moved { form: 0x50, at: turned }] = m.drain_effects()[..] else { panic!("rien n'a bougé") };
+        assert_eq!(turned.position, at.position);
+        assert!((turned.yaw - 90f32.to_radians()).abs() < 1e-5);
+    }
+
     #[test]
     fn a_terminal_steps_back_once() {
         let mut m = machine();

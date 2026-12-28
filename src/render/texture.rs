@@ -149,7 +149,9 @@ pub(super) fn key_materials(model: &mut crate::formats::nif::NifModel) {
     for sub in &mut model.submeshes {
         let relief = super::relief::has_relief(sub);
         let mat = &mut sub.material;
-        let emits = super::materials::emittance(mat) != 0.0;
+        // Éteinte au repos, une enseigne s'allumera : il lui faut sa carte.
+        let lit = sub.animation.glow.is_some() || !sub.animation.orders.is_empty();
+        let emits = lit || super::materials::emittance(mat) != 0.0;
         let Some(key) = &mut mat.diffuse else { continue };
         let threshold = (mat.alpha_threshold.unwrap_or(0.0) * 255.0).round() as u8;
         let glow = mat.glow.as_deref().filter(|_| emits);

@@ -387,6 +387,11 @@ pub struct SubMeshAnimation {
     pub uv_rotate: FloatTrack,
     /// Opacité (`NiAlphaController`). Remplace `NifMaterial::alpha` quand elle est présente.
     pub alpha: FloatTrack,
+    /// La lumière qui varie toute seule : un tube qui grésille, un voyant qui clignote.
+    pub glow: Option<Glow>,
+    /// Celle que chaque séquence du fichier commande, par son rang : une enseigne a ses séquences
+    /// `Left` et `Right`, allumée et éteinte, et c'est un script qui passe de l'une à l'autre.
+    pub orders: Vec<(usize, Glow)>,
     /// Nœuds animés qui portent le sous-maillage, du plus proche au plus lointain dans la
     /// hiérarchie du fichier.
     ///
@@ -401,6 +406,52 @@ pub struct SubMeshAnimation {
     pub motion: Vec<NodeMotion>,
     /// Une pièce souple suit plusieurs nœuds. La matrice du lot ne suffit plus.
     pub fabric: Option<Arc<Fabric>>,
+}
+
+/// Une lumière émise qui change au fil du temps : couleur (`NiMaterialColorController`) et force
+/// (`BSMaterialEmittanceMultController`).
+///
+/// 991 contrôleurs de couleur dans 533 modèles : les enseignes, les guirlandes du Strip, les voyants
+/// des consoles. Presque toutes ces surfaces sont noires au repos : sans les jouer, l'École
+/// d'imitation des Kings et le Lucky 38 restent éteints à minuit.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Glow {
+    color: Vec<(f32, [f32; 3])>,
+    force: Vec<(f32, [f32; 1])>,
+    /// Couleur et force du matériau, pour ce que les clés ne disent pas.
+    pub still: ([f32; 3], f32),
+    /// La lumière suit le jour et la nuit du dehors.
+    pub outside: bool,
+    start: f32,
+    stop: f32,
+    /// Recommence au bout, ou garde sa dernière valeur.
+    pub looping: bool,
+}
+
+impl Glow {
+    /// Couleur et force `elapsed` secondes après le départ.
+    pub fn at(&self, elapsed: f32) -> ([f32; 3], f32) {
+        let span = (self.stop - self.start).max(0.0);
+        let t = self.start + if self.looping && span > 0.0 { elapsed.rem_euclid(span) } else { elapsed.min(span) };
+        (
+            held(&self.color, t).unwrap_or(self.still.0).map(|c| c.max(0.0)),
+            held(&self.force, t).map_or(self.still.1, |[force]| force.max(0.0)),
+        )
+    }
+
+    /// N'a plus rien à changer passé ce délai.
+    pub fn is_over(&self, elapsed: f32) -> bool {
+        !self.looping && elapsed >= self.stop - self.start
+    }
+}
+
+/// La valeur d'une suite de clés à l'instant `t`, tenue avant la première et après la dernière.
+fn held<const N: usize>(keys: &[(f32, [f32; N])], t: f32) -> Option<[f32; N]> {
+    let next = keys.partition_point(|&(at, _)| at <= t);
+    let Some(&(t1, b)) = keys.get(next) else { return keys.last().map(|&(_, v)| v) };
+    let Some(&(t0, a)) = next.checked_sub(1).and_then(|i| keys.get(i)) else { return Some(b) };
+    let k = (t - t0) / (t1 - t0);
+    Some(std::array::from_fn(|i| a[i] + (b[i] - a[i]) * k))
 }
 
 /// Pose de référence du tissu et mouvements relatifs de ses os.
@@ -504,7 +555,7 @@ const UV_TRANSFORM_CENTER: [f32; 2] = [0.5, 0.5];
 
 impl SubMeshAnimation {
     pub fn is_empty(&self) -> bool {
-        self.tracks().all(FloatTrack::is_empty) && self.motion.is_empty() && self.fabric.is_none()
+        self.tracks().all(FloatTrack::is_empty) && self.motion.is_empty() && self.fabric.is_none() && self.glow.is_none()
     }
 
     fn tracks(&self) -> impl Iterator<Item = &FloatTrack> {
@@ -614,6 +665,13 @@ pub struct NifSubMesh {
     /// Nom de la forme dans le fichier. Une coiffure en porte deux, `NoHat` et `Hat` : la
     /// chevelure entière, et celle qui reste sous un chapeau.
     pub name: String,
+}
+
+impl NifMaterial {
+    /// Bit 29 de `BSShaderFlags` : la lumière émise suit le jour et la nuit du dehors.
+    pub fn follows_outside(&self) -> bool {
+        self.shader_flags & 1 << 29 != 0
+    }
 }
 
 impl NifSubMesh {
@@ -2027,6 +2085,12 @@ enum FloatControllerKind {
     UvScale(usize),
     /// Idem, rotation des coordonnées autour du centre de la texture.
     UvRotate,
+    /// `NiMaterialColorController` sur la couleur émissive.
+    Color,
+    /// `BSMaterialEmittanceMultController` : la force de cette lumière.
+    Force,
+    /// Une couleur ambiante, diffuse ou spéculaire : lue pour ne pas rompre la chaîne.
+    Other,
 }
 
 /// Un contrôleur qui déplace des nœuds : `NiTransformController` (un seul nœud, avec son propre
@@ -2083,6 +2147,8 @@ struct BlockIndex {
     carrier: Option<String>,
     /// Transformation locale des nœuds et des formes.
     transforms: HashMap<usize, NifTransform>,
+    /// La séquence qui se joue sans qu'on la demande : son nom finit par `Idle`, ou elle est seule.
+    ambient: Option<usize>,
     /// Propriétés portées par les nœuds. Elles s'appliquent à tout leur sous-arbre : c'est la
     /// règle du format, et c'est là que beaucoup de maillages — les effets en particulier —
     /// rangent leur `NiAlphaProperty` plutôt que sur chaque forme.
@@ -2663,6 +2729,11 @@ fn index_blocks(c: &mut Cursor, header: &NifHeader) -> BlockIndex {
     }
 
     resolve_node_motion(&mut idx, header);
+    let name = |s: &Sequence| usize::try_from(s.name).ok().and_then(|n| header.strings.get(n));
+    idx.ambient = idx.sequences.iter().position(|s| name(s).is_some_and(|n| n.to_ascii_lowercase().ends_with("idle")));
+    if idx.sequences.len() == 1 {
+        idx.ambient = Some(0);
+    }
     idx
 }
 
@@ -3207,9 +3278,13 @@ fn parse_property(c: &mut Cursor, type_name: &str, header: &NifHeader) -> Option
 /// Décode un contrôleur à valeur scalaire. Les champs communs viennent de `NiTimeController`,
 /// puis de `NiSingleInterpController` pour l'interpolateur.
 fn parse_float_controller(c: &mut Cursor, type_name: &str) -> Option<FloatController> {
-    // On ne s'intéresse qu'à ces deux-là : ce sont eux qui font vivre les nappes de fumée, la
+    // Les deux premiers font vivre les nappes de fumée, la
     // poussière et la brume, c'est-à-dire l'essentiel des effets d'ambiance de la Mojave.
-    if type_name != "NiAlphaController" && type_name != "NiTextureTransformController" {
+    // S'y ajoutent les deux qui allument les enseignes.
+    if !matches!(
+        type_name,
+        "NiAlphaController" | "NiTextureTransformController" | "NiMaterialColorController" | "BSMaterialEmittanceMultController"
+    ) {
         return None;
     }
 
@@ -3224,6 +3299,11 @@ fn parse_float_controller(c: &mut Cursor, type_name: &str) -> Option<FloatContro
 
     let kind = if type_name == "NiAlphaController" {
         FloatControllerKind::Alpha
+    } else if type_name == "BSMaterialEmittanceMultController" {
+        FloatControllerKind::Force
+    } else if type_name == "NiMaterialColorController" {
+        // 0 ambiante, 1 diffuse, 2 spéculaire, 3 émissive.
+        if c.read_u16().ok()? == 3 { FloatControllerKind::Color } else { FloatControllerKind::Other }
     } else {
         let _shader_map = c.read_bool().ok()?;
         let _texture_slot = c.read_u32().ok()?;
@@ -4805,6 +4885,7 @@ fn resolve_animation(idx: &BlockIndex, properties: &[i32]) -> SubMeshAnimation {
     const MAX_CHAIN: usize = 32;
 
     let mut animation = SubMeshAnimation::default();
+    let mut lights = Vec::new();
 
     for &prop_ref in properties {
         let Ok(prop) = usize::try_from(prop_ref) else { continue };
@@ -4814,6 +4895,10 @@ fn resolve_animation(idx: &BlockIndex, properties: &[i32]) -> SubMeshAnimation {
             let Ok(current) = usize::try_from(next) else { break };
             let Some(controller) = idx.float_controllers.get(&current) else { break };
             next = controller.next;
+            if matches!(controller.kind, FloatControllerKind::Color | FloatControllerKind::Force) {
+                lights.push((current, controller));
+                continue;
+            }
 
             let Some(track) = resolve_float_track(idx, controller, current) else { continue };
             match controller.kind {
@@ -4821,11 +4906,59 @@ fn resolve_animation(idx: &BlockIndex, properties: &[i32]) -> SubMeshAnimation {
                 FloatControllerKind::UvTranslate(axis) => animation.uv_translate[axis] = track,
                 FloatControllerKind::UvScale(axis) => animation.uv_scale[axis] = track,
                 FloatControllerKind::UvRotate => animation.uv_rotate = track,
+                FloatControllerKind::Color | FloatControllerKind::Force | FloatControllerKind::Other => {}
             }
         }
     }
+    if lights.is_empty() {
+        return animation;
+    }
+
+    // Un fichier sans séquence porte ses clés sur le contrôleur même : l'enseigne de l'Aces Theater.
+    animation.glow = resolve_glow(idx, lights.iter().map(|&(_, c)| (c.kind, c.interpolator))).map(|mut glow| {
+        let last = |a: Option<f32>, b: Option<f32>| a.unwrap_or(0.0).max(b.unwrap_or(0.0));
+        glow.stop = last(glow.color.last().map(|k| k.0), glow.force.last().map(|k| k.0));
+        glow.looping = true;
+        glow
+    });
+    for (rank, sequence) in idx.sequences.iter().enumerate() {
+        let driven = sequence.controlled.iter().filter_map(|&(controller, interpolator, _)| {
+            let &(_, light) = lights.iter().find(|&&(at, _)| usize::try_from(controller) == Ok(at))?;
+            Some((light.kind, interpolator))
+        });
+        let Some(glow) = resolve_glow(idx, driven) else { continue };
+        let glow = Glow { start: sequence.start, stop: sequence.stop, looping: sequence.cycle != 2, ..glow };
+        if idx.ambient == Some(rank) {
+            animation.glow.get_or_insert_with(|| glow.clone());
+        }
+        animation.orders.push((rank, glow));
+    }
 
     animation
+}
+
+/// Les clés de lumière d'une série de contrôleurs, chacun avec l'interpolateur qui le mène.
+fn resolve_glow(idx: &BlockIndex, driven: impl Iterator<Item = (FloatControllerKind, i32)>) -> Option<Glow> {
+    let block = |reference: i32| usize::try_from(reference).ok();
+    let mut glow = Glow::default();
+    for (kind, interpolator) in driven {
+        let Some(interpolator) = block(interpolator) else { continue };
+        match kind {
+            FloatControllerKind::Color => {
+                let data = idx.point_interpolators.get(&interpolator).and_then(|&data| block(data));
+                if let Some(keys) = data.and_then(|data| idx.pos_data.get(&data)) {
+                    glow.color = keys.clone();
+                }
+            }
+            _ => {
+                let data = idx.float_interpolators.get(&interpolator).and_then(|&(_, data)| block(data));
+                if let Some(track) = data.and_then(|data| idx.float_data.get(&data)) {
+                    glow.force = track.keys.iter().map(|&(t, force)| (t, [force])).collect();
+                }
+            }
+        }
+    }
+    (!glow.color.is_empty() || !glow.force.is_empty()).then_some(glow)
 }
 
 /// L'exporteur a figé les sommets dans la pose de repos du fichier. Une clé
@@ -5089,6 +5222,10 @@ fn parse_indexed(bytes: &[u8]) -> Result<(NifModel, Vec<usize>, NifHeader, Block
         sub.material = resolve_material(&idx, &properties);
         sub.material.matters = idx.matters;
         sub.animation = resolve_animation(&idx, &properties);
+        for glow in sub.animation.glow.iter_mut().chain(sub.animation.orders.iter_mut().map(|(_, glow)| glow)) {
+            glow.still = (sub.material.emissive_color, sub.material.emissive);
+            glow.outside = sub.material.follows_outside();
+        }
         sub.animation.motion = node_motion_chain(&idx, shape.index);
         sub.name = usize::try_from(shape.name)
             .ok()
@@ -5415,6 +5552,22 @@ fn scale_shape(shape: EmitterShape, scale: f32) -> EmitterShape {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Une guirlande qui boucle reprend au début ; une enseigne qu'on éteint garde sa dernière couleur,
+    /// et une force absente du fichier reste celle du matériau.
+    #[test]
+    fn a_light_loops_or_holds_its_last_color() {
+        let color = vec![(1.0, [0.0; 3]), (3.0, [1.0, 0.5, -1.0])];
+        let glow = Glow { color, still: ([9.0; 3], 2.0), start: 1.0, stop: 3.0, looping: true, ..Default::default() };
+        assert_eq!(glow.at(0.0), ([0.0; 3], 2.0));
+        assert_eq!(glow.at(1.0), ([0.5, 0.25, 0.0], 2.0));
+        assert_eq!(glow.at(5.0), glow.at(1.0));
+        assert!(!glow.is_over(100.0));
+        let once = Glow { looping: false, ..glow };
+        assert_eq!(once.at(9.0), ([1.0, 0.5, 0.0], 2.0));
+        assert!(once.is_over(2.0) && !once.is_over(1.9));
+        assert_eq!(Glow { still: ([0.3; 3], 1.5), ..Default::default() }.at(4.0), ([0.3; 3], 1.5));
+    }
 
     /// Les huit flottants de mouvement d'un `bhkRigidBody` doivent se lire dans cet ordre-là et
     /// pas un autre : un champ inséré de trop, et le rebond ramasse un plafond de vitesse que le

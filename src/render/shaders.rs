@@ -502,7 +502,7 @@ struct Frame {
     // rgb = ciel bas, w = intensité du halo
     sky_lower: vec4<f32>,
     horizon: vec4<f32>, // w = progression de la nuit extérieure
-    sun_disc: vec4<f32>, // w = fraction de jour
+    sun_disc: vec4<f32>, // w = allumage du soir
     fog_color: vec4<f32>,
     haze: vec4<f32>, // rgb = brume lointaine de jour, w = extérieur
     sunlight: vec4<f32>, // w = éclairement lunaire, phase et visibilité comprises
@@ -879,14 +879,19 @@ fn wind_normal(n: vec3<f32>, bend: vec3<f32>) -> vec3<f32> {
 
 /// Ce que les surfaces et les lampes émettent, tel que les rayons doivent aussi le lire.
 const GLOW_AND_LAMPS: &str = r#"
+// Tout extérieur de New Vegas porte l'image `NVDefaultExterior`, qui multiplie la lumière émise par 1,5.
+// Le jeu multiplie des couleurs d'écran : en lumière, 1,5 à la puissance 2,2.
+const OUTSIDE_GLOW: f32 = 2.44;
+
 // La lumière émise, dépliée du nombre qu'a rangé `materials::emittance`.
 fn emitted(packed: f32) -> vec3<f32> {
     let bits = u32(packed);
     let force = f32((bits >> 15u) & 255u) / 255.0;
     let color = vec3<f32>(vec3<u32>(bits, bits >> 5u, bits >> 10u) & vec3<u32>(31u)) / 31.0;
     // Les réverbères et les fenêtres habitées s'allument au soir.
-    let dusk = select(1.0, 1.0 - frame.sun_disc.w, (bits >> 23u) != 0u && frame.haze.w > 0.5);
-    return color * (force * force * BRIGHTEST * dusk);
+    let dusk = select(1.0, frame.sun_disc.w, (bits >> 23u) != 0u && frame.haze.w > 0.5);
+    let gain = select(1.0, OUTSIDE_GLOW, frame.haze.w > 0.5);
+    return color * (min(force * force * BRIGHTEST * gain, BRIGHTEST) * dusk);
 }
 
 // Les artistes empilent des lampes sans ombre : une table du saloon en reçoit pour 1,4, soit quatre

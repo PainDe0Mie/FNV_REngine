@@ -436,7 +436,7 @@ impl FrameUniform {
         self.sky_upper = linear3(sky.sky_upper, sky.stars);
         self.sky_lower = linear3(sky.sky_lower, sky.glare);
         self.horizon = linear3(sky.horizon, 0.0);
-        self.sun_disc = linear3(sky.sun_disc, sky.daylight());
+        self.sun_disc = linear3(sky.sun_disc, sky.lamps);
         self.fog_color = linear3(sky.fog, sky.fog_power);
         // Le WTHR clair donne un horizon presque blanc (221, 233, 236)
         // et un brouillard bleu. En plein désert, la poussière renvoie aussi

@@ -52,6 +52,9 @@ pub(super) struct Things {
     /// objet et quantité.
     #[serde(default)]
     additions: Vec<(u32, (u16, u32, i32))>,
+    /// Les références dont une séquence se joue en ce moment, d'après ce qu'on voit.
+    #[serde(skip)]
+    playing: std::collections::HashSet<u32>,
     #[serde(skip)]
     pub(super) stores: Arc<Stores>,
     /// Les mêmes, tels que le plugin les donne : c'est d'eux que repart une sauvegarde qu'on charge.
@@ -146,6 +149,12 @@ impl Machine {
     /// Le joueur ouvre ou referme un coffre ou une porte : son script y répond (`OnOpen`, `OnClose`).
     pub fn lidded(&mut self, form: u32, open: bool) {
         self.fire(form, if open { &Event::OnOpen } else { &Event::OnClose }, self.player_form);
+    }
+
+    /// Oublie les séquences qui ont fini de se jouer. `runs` répond pour une référence et sa dernière séquence.
+    pub fn end_groups(&mut self, runs: impl Fn(u32, &str) -> bool) {
+        let groups = &self.things.groups;
+        self.things.playing.retain(|form| groups.get(form).is_some_and(|group| runs(*form, group)));
     }
 
     /// Les références qui ne sont plus dans la pose du plugin, avec la séquence qui les y met.
@@ -445,9 +454,20 @@ impl Machine {
             }
             Func::ShowRepairMenu if on != 0 => self.effects.push(Effect::Repairs(on)),
             Func::ShowRecipeMenu if form(0) != 0 => self.effects.push(Effect::Bench(form(0))),
+            // Sans argument : une séquence quelconque.
+            Func::IsAnimPlaying => {
+                let asked = raw.first().and_then(|code| match code {
+                    Code::Word(group) | Code::Text(group) => Some(group),
+                    _ => None,
+                });
+                let last = self.things.groups.get(&on);
+                let same = asked.is_none_or(|asked| last.is_some_and(|last| last.eq_ignore_ascii_case(asked)));
+                return Value::of(same && self.things.playing.contains(&on));
+            }
             Func::PlayGroup => {
                 if let Some(Code::Word(group) | Code::Text(group)) = raw.first() {
                     self.things.groups.insert(on, group.clone());
+                    self.things.playing.insert(on);
                     self.effects.push(Effect::Group { form: on, group: group.clone() });
                 }
             }
@@ -612,6 +632,21 @@ mod tests {
         m.run_line(&esm, "SetSecuritronExpression messenger Infantry Alert").unwrap();
         assert_eq!(m.screen_of(0x50), Some(("infantry".into(), true)));
         assert_eq!(m.restyled().collect::<Vec<_>>(), [0x50]);
+    }
+
+    /// `IsAnimPlaying` répond de la séquence lancée, tant que le décor la joue encore.
+    #[test]
+    fn a_sequence_plays_until_the_stage_says_it_is_over() {
+        let mut m = machine();
+        let word = |name: &str| [Code::Word(name.into())];
+        let playing = |m: &mut Machine, raw: &[Code]| m.call_things(Func::IsAnimPlaying, 5, &[], raw).number();
+        assert_eq!(playing(&mut m, &[]), 0.0);
+        m.call_things(Func::PlayGroup, 5, &[], &word("Left"));
+        assert_eq!([playing(&mut m, &[]), playing(&mut m, &word("left")), playing(&mut m, &word("Right"))], [1.0, 1.0, 0.0]);
+        m.end_groups(|form, group| form == 5 && group.eq_ignore_ascii_case("left"));
+        assert_eq!(playing(&mut m, &[]), 1.0);
+        m.end_groups(|_, _| false);
+        assert_eq!(playing(&mut m, &[]), 0.0);
     }
 
     #[test]

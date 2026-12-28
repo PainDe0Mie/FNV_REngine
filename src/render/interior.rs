@@ -628,9 +628,9 @@ pub fn install(
                 (_, true) => world::CUTOUT,
                 _ => sub.material.alpha_threshold.unwrap_or(0.0),
             };
-            let flags = material_flags(&sub.material);
+            let mut flags = material_flags(&sub.material);
             let opacity = material_opacity(&sub.material);
-            let emissive = material_emissive(&sub.material);
+            let (animation, emissive) = world::placed_glow(sub, fixture_base.contains_key(model.path.as_str()), &mut flags);
             let (local_center, local_radius) = submesh_bounding_sphere(sub);
 
             let mut instances = Vec::with_capacity(model.placements.len());
@@ -667,7 +667,7 @@ pub fn install(
                     None => prop_handles.get(model.path.as_str()).unwrap_or(&bodies).clone(),
                 },
                 particles: None,
-                animation: sub.animation.clone(),
+                animation,
                 // Aucune disparition par la distance : une pièce tient dans la portée du regard,
                 // et effacer son fond y ferait un trou au lieu d'économiser quoi que ce soit.
                 visible_from: 0.0,

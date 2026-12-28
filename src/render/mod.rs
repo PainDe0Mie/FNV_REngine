@@ -3413,6 +3413,16 @@ impl Renderer {
         }
     }
 
+    /// Change la lumière qu'émet un corps, rangée comme par `materials::emittance`.
+    pub(super) fn light_body(&mut self, body: u32, emissive: f32) {
+        for &(number, instance) in self.mobile.get(body as usize).into_iter().flatten() {
+            let group = &mut self.groups[number as usize];
+            if group.particles.is_none() {
+                group.instances[instance as usize].emissive = emissive;
+            }
+        }
+    }
+
     /// Escamote ce qui est posé exactement à `position` dans le lieu `location` : un objet que le
     /// joueur vient de ramasser. Rend le nombre d'instances escamotées — une par sous-maillage
     /// du modèle, zéro si rien n'était là.
@@ -3573,12 +3583,16 @@ impl Renderer {
                 // c'est ce qui fait respirer une nappe de poussière au lieu de la figer.
                 let alpha = (!group.animation.alpha.is_empty())
                     .then(|| (group.animation.alpha.sample(group.time).clamp(0.0, 1.0) * 255.0) as u8);
+                let glow = group.animation.glow.as_ref().map(|glow| materials::animated(glow, group.time));
                 let motion = group.animation.node_motion(group.time);
                 for (rank, instance) in group.instances.iter_mut().enumerate() {
                     instance.uv_matrix = uv_matrix;
                     instance.uv_offset = uv_offset;
                     if let Some(alpha) = alpha {
                         instance.tint[3] = alpha;
+                    }
+                    if let Some(glow) = glow {
+                        instance.emissive = glow;
                     }
                     // Le déplacement est exprimé dans l'espace du fichier : c'est la matrice de
                     // l'instance qui l'oriente et le met à l'échelle de la référence posée dans

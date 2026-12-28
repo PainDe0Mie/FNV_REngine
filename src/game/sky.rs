@@ -118,6 +118,10 @@ pub struct Atmosphere {
     pub clouds: [CloudLayerState; cloud_layer::COUNT],
     /// Part du ciel que couvrent les cumulus, de 0 à 1. Voir [`cover_of`].
     pub cover: f32,
+    /// Allumage de ce qui s'éclaire au soir : vitres, enseignes, réverbères. Voir [`Sky::evening`].
+    pub lamps: f32,
+    /// Lueur d'une ville dans l'air de la nuit, de 0 en plein désert à 1 sur le Strip. Voir [`city_glow`].
+    pub city: f32,
     /// Visibilité des étoiles, de 0 en plein jour à 1 au cœur de la nuit.
     pub stars: f32,
     /// Intensité du halo autour du soleil (`WTHR.DATA`).
@@ -168,6 +172,8 @@ impl Default for Atmosphere {
             moon_fraction: 0.0,
             clouds: [CloudLayerState::default(); cloud_layer::COUNT],
             cover: 0.0,
+            lamps: 0.0,
+            city: 0.0,
             stars: 0.0,
             glare: 0.5,
             fog_range: (12_000.0, 90_000.0),
@@ -489,6 +495,15 @@ impl Sky {
         self.blend_with(|time| weather.cloud_color(layer, time))
     }
 
+    /// Part de la lumière du soir : 0 le jour, 1 la nuit.
+    ///
+    /// Les fenêtres habitées prennent la leur dans des régions dont la météo est à l'envers
+    /// (`InvertedDaylightRegion`) : noire du lever au coucher, claire la nuit. Elles s'allument donc avec
+    /// le reste du ciel, de 19 h à 20 h, et non quand le soleil a disparu.
+    fn evening(&self) -> f32 {
+        self.blend_with(|time| [f32::from(matches!(time, sky_time::NIGHT | sky_time::MIDNIGHT)); 3])[0]
+    }
+
     /// La couleur du soleil, tant qu'il en reste.
     ///
     /// Le plugin n'a qu'une directionnelle, et ce qu'il y range la nuit est un clair de lune : de
@@ -576,6 +591,8 @@ impl Sky {
                 speed: weather.clouds[layer].speed,
             }),
             cover: cover_of(weather),
+            lamps: self.evening(),
+            city: city_glow(weather),
             // Les étoiles n'apparaissent qu'une fois le soleil bien sous l'horizon : les faire
             // surgir au moment exact du coucher les ferait clignoter dans le crépuscule.
             stars: 1.0 - smoothstep(-0.25, 0.02, sun_direction[2]),
@@ -691,6 +708,15 @@ fn normalize(v: [f32; 3]) -> [f32; 3] {
     std::array::from_fn(|i| v[i] / length)
 }
 
+/// Ce que la brume de nuit renvoie des lumières d'une ville.
+///
+/// L'ambiance ne départage rien : le Strip (119 104 155) en a moins que le désert (172 170 215). La
+/// couleur du brouillard, si : 13 11 17 dans tout le Mojave, 34 29 44 à Freeside, 55 54 73 sur le Strip.
+fn city_glow(weather: &Weather) -> f32 {
+    let [r, g, b] = weather.color(sky_color::FOG, sky_time::NIGHT);
+    smoothstep(0.06, 0.21, 0.2126 * r + 0.7152 * g + 0.0722 * b)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -756,6 +782,26 @@ mod tests {
             sky.set_hour(0.);
             assert!((sky.moon_fraction() - before).abs() < 1e-5);
         }
+    }
+
+    /// Les enseignes s'allument de 19 h à 20 h, et la brume de nuit dit si l'on est en ville.
+    #[test]
+    fn signs_light_up_at_dusk_and_only_a_city_glows() {
+        let mut sky = test_sky();
+        let mut lamps = |hour| {
+            sky.set_hour(hour);
+            sky.atmosphere().lamps
+        };
+        assert_eq!([lamps(12.0), lamps(18.5), lamps(20.0), lamps(23.0), lamps(2.0)], [0.0, 0.0, 1.0, 1.0, 1.0]);
+        assert!((lamps(19.5) - 0.5).abs() < 1e-3);
+
+        let mut weather = test_sky().weather.unwrap();
+        let mut city = |rgb: [f32; 3]| {
+            weather.colors[sky_color::FOG][sky_time::NIGHT] = rgb.map(|c| c / 255.0);
+            city_glow(&weather)
+        };
+        let [desert, freeside, strip] = [city([13., 11., 17.]), city([34., 29., 44.]), city([55., 54., 73.])];
+        assert!(desert == 0.0 && (0.1..0.6).contains(&freeside) && strip > 0.95, "{desert} {freeside} {strip}");
     }
 
     #[test]

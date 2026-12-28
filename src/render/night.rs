@@ -72,7 +72,8 @@ impl Lighting {
         let moon = sky.moon_visibility * (0.012 + 0.21 * phase);
         // Le WTHR clair donne 0,68 d'ambiance à minuit contre 0,46 à midi.
         // On conserve sa palette et un fond diffus même à la nouvelle lune.
-        let ambient = 1. - night * (0.69 - 0.035 * phase * sky.moon_visibility);
+        // Au-dessus d'une ville, l'air renvoie ses lumières : le Strip garde ses murs mauves à minuit.
+        let ambient = 1. - night * (0.69 - 0.035 * phase * sky.moon_visibility) * (1. - 1.6 * sky.city * sky.city);
         let height = sky.sun_direction[2];
         Self {
             night,

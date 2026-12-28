@@ -18,7 +18,7 @@
 //! - le **nom** de la texture tranche. « metal » tombe sur une coque de métal 94 fois sur cent,
 //!   « pipe » 98, « bark » 100. « conc », lui, tombe sur du métal 83 fois sur cent — du béton
 //!   peint sur des modules de métal : là, c'est la coque qui se trompe d'objet.
-use crate::formats::nif::{BlendMode, NifMaterial};
+use crate::formats::nif::{BlendMode, Glow, NifMaterial};
 
 /// Les seize bits hauts des drapeaux d'instance : libres partout, sauf sur la peau.
 ///
@@ -26,8 +26,6 @@ use crate::formats::nif::{BlendMode, NifMaterial};
 /// mébioctets et autant de lecture de sommets.
 pub(super) const PACKED: u32 = 0xFFFF_0000;
 
-/// Bit 29 de `BSShaderFlags` : la lumière suit le jour et la nuit du dehors.
-const EXTERNAL_EMITTANCE: u32 = 1 << 29;
 /// Au-delà, une surface ne paraît plus éclairée mais trouée dans l'image.
 pub(super) const BRIGHTEST: f32 = 3.5;
 
@@ -45,16 +43,32 @@ pub(super) fn emittance(material: &NifMaterial) -> f32 {
     if material.unlit && (material.emissive <= 1.01 || material.blend == BlendMode::Additive) {
         return 0.0;
     }
-    let light = material.emissive_color.map(|c| (c * material.emissive).powf(2.2));
+    packed(material.emissive_color, material.emissive, material.follows_outside())
+}
+
+/// La lumière qu'une animation donne à une surface, `elapsed` secondes après son départ.
+///
+/// Rien n'y est écarté : les ampoules du Strip sont déjà leur propre lumière, et ne battent que par là.
+pub(super) fn animated(glow: &Glow, elapsed: f32) -> f32 {
+    let (color, force) = glow.at(elapsed);
+    packed(color, force, glow.outside)
+}
+
+/// Celle qu'elle a tant que rien ne l'anime.
+pub(super) fn resting(glow: &Glow) -> f32 {
+    packed(glow.still.0, glow.still.1, glow.outside)
+}
+
+fn packed(color: [f32; 3], strength: f32, outside: bool) -> f32 {
+    let light = color.map(|c| (c * strength).powf(2.2));
     let peak = light.iter().fold(0.0f32, |a, &b| a.max(b));
     let force = ((peak.min(BRIGHTEST) / BRIGHTEST).sqrt() * 255.0).round() as u32;
     if force == 0 {
         return 0.0;
     }
     let [r, g, b] = light.map(|c| (c / peak * 31.0).round() as u32);
-    let outside = u32::from(material.shader_flags & EXTERNAL_EMITTANCE != 0);
     // Vingt-quatre bits : un flottant les garde tous.
-    (r | g << 5 | b << 10 | force << 15 | outside << 23) as f32
+    (r | g << 5 | b << 10 | force << 15 | u32::from(outside) << 23) as f32
 }
 
 /// Ce qu'est la surface. Zéro : rien à refléter, le shader ne calcule que le diffus.
@@ -333,7 +347,7 @@ mod tests {
         assert_eq!((bits & 31, bits >> 10 & 31, bits >> 23), (31, 0, 0));
         let force = ((bits >> 15 & 255) as f32 / 255.0).powi(2) * BRIGHTEST;
         assert!((force - BRIGHTEST).abs() < 0.05);
-        sign.shader_flags = EXTERNAL_EMITTANCE;
+        sign.shader_flags = 1 << 29;
         assert_eq!(emittance(&sign) as u32 >> 23, 1);
         // Une flamme ordinaire reste telle quelle.
         let flame = NifMaterial { unlit: true, emissive_color: [1.0; 3], ..Default::default() };

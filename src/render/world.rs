@@ -4281,8 +4281,8 @@ pub fn load_world(
                 stats.swaying_submeshes += 1;
             }
             let opacity = material_opacity(&sub.material);
-            let emissive = material_emissive(&sub.material);
-            stats.submeshes_animated += usize::from(!sub.animation.is_empty());
+            let (animation, emissive) = placed_glow(sub, fixture_base.contains_key(&number), &mut flags);
+            stats.submeshes_animated += usize::from(!animation.is_empty());
 
             let mut instances = Vec::with_capacity(model.placements.len());
             let mut spheres = Vec::with_capacity(model.placements.len());
@@ -4339,7 +4339,7 @@ pub fn load_world(
                     None => bodies.or_else(|| prop_handles.get(&number)).cloned().unwrap_or_default(),
                 },
                 particles: None,
-                animation: sub.animation.clone(),
+                animation,
                 // Au-delà, ce sont les blocs de LOD du jeu qui prennent le relais — ou plus rien,
                 // pour tout ce qui est trop petit pour avoir une silhouette lointaine.
                 visible_from: 0.0,
@@ -5302,6 +5302,23 @@ pub(super) fn material_emissive(material: &nif::NifMaterial) -> f32 {
     super::materials::emittance(material)
 }
 
+/// L'animation et la lumière d'une pièce posée. Une surface qui s'allumera porte dès le départ le drapeau
+/// de celles qui émettent. Sur une pièce mobile, c'est elle qui mène sa lumière, exemplaire par
+/// exemplaire : le lot ne doit pas la lui reprendre.
+pub(super) fn placed_glow(sub: &NifSubMesh, fixture: bool, flags: &mut u32) -> (nif::SubMeshAnimation, f32) {
+    let mut animation = sub.animation.clone();
+    let first = animation.glow.as_ref().map(|glow| super::materials::animated(glow, 0.0));
+    if fixture {
+        animation.glow = None;
+    }
+    if first.is_some() || fixture && !animation.orders.is_empty() {
+        *flags |= shaders::MATERIAL_GLOW;
+    }
+    let rest = animation.orders.first().filter(|_| fixture).map(|(_, glow)| super::materials::resting(glow));
+    animation.orders.clear();
+    (animation, first.or(rest).unwrap_or_else(|| material_emissive(&sub.material)))
+}
+
 /// Sphère englobante d'un morceau de terrain, en étendant au passage les bornes du monde.
 ///
 /// Calculée sur la géométrie réelle plutôt que déduite de la taille d'un quadrant : les couches
@@ -5986,23 +6003,6 @@ fn build_terrain_base(grid: &TerrainGrid, textures: &[Option<String>; 4]) -> Vec
 mod tests {
     use super::*;
 
-    #[test]
-    fn outdoor_patrol_stops_at_the_door_but_can_target_an_actor() {
-        use esm::{Package, Place, Reference, package};
-        use people::Errand;
-
-        let mut contents = esm::EsmContents::default();
-        let mark = |form_id, linked| Reference {
-            form_id, linked, worldspace: 1, position: [form_id as f32, 0., 0.], ..Default::default()
-        };
-        contents.actor_refs = vec![mark(10, 11), mark(20, 0)];
-        contents.references = vec![mark(11, 12), mark(12, 13)];
-        contents.interiors.entry(30).or_default().references.push(Reference { worldspace: 0, cell_form: 30, ..mark(13, 0) });
-        let job = |kind, place| Package {
-            kind, place, radius: 0., hour: None, duration: 0., sociable: false, address: None, leader: 0, distance: 0.,
-        };
-        contents.packages.insert(40, job(package::PATROL, Place::Linked));
-        contents.packages.insert(41, job(package::TRAVEL, Place::Reference(20)));
     /// Le chapeau de Primm Slim est posé à plat au-dessus de sa tête, et le dôme de Rex sur la sienne.
     #[test]
     #[ignore = "lit les archives du jeu"]
@@ -6027,6 +6027,23 @@ mod tests {
         }
     }
 
+    #[test]
+    fn outdoor_patrol_stops_at_the_door_but_can_target_an_actor() {
+        use esm::{Package, Place, Reference, package};
+        use people::Errand;
+
+        let mut contents = esm::EsmContents::default();
+        let mark = |form_id, linked| Reference {
+            form_id, linked, worldspace: 1, position: [form_id as f32, 0., 0.], ..Default::default()
+        };
+        contents.actor_refs = vec![mark(10, 11), mark(20, 0)];
+        contents.references = vec![mark(11, 12), mark(12, 13)];
+        contents.interiors.entry(30).or_default().references.push(Reference { worldspace: 0, cell_form: 30, ..mark(13, 0) });
+        let job = |kind, place| Package {
+            kind, place, radius: 0., hour: None, duration: 0., sociable: false, address: None, leader: 0, distance: 0.,
+        };
+        contents.packages.insert(40, job(package::PATROL, Place::Linked));
+        contents.packages.insert(41, job(package::TRAVEL, Place::Reference(20)));
         contents.packages.insert(42, job(package::TRAVEL, Place::Reference(13)));
         contents.open_worlds(1);
 

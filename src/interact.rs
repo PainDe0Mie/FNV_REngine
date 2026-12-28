@@ -723,6 +723,10 @@ impl App {
             Some(mounted) => mounted.fixtures.advance(dt, renderer, &mut mounted.collision),
             None => self.scene.fixtures.advance(dt, renderer, &mut self.scene.collision),
         };
+        let scene = &mut self.scene;
+        let (outside, inside) = (&scene.fixtures, &scene.interiors);
+        let place = inside.get(&here).map_or(outside, |mounted| &mounted.fixtures);
+        scene.machine.end_groups(|form, group| place.is_playing(form, Some(group)) || here != 0 && outside.is_playing(form, Some(group)));
         for cue in cues {
             // Une porte dont le record nomme déjà ses deux sons les répète dans ses séquences.
             let told = self.scene.reachables().get(cue.form).is_some_and(|i| i.open_sound | i.close_sound != 0);

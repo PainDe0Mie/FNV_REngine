@@ -16,9 +16,9 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use super::{shaders, Renderer};
+use super::{materials, shaders, Renderer};
 use crate::formats::esm::EsmContents;
-use crate::formats::nif::{self, Animation, CollisionMesh, NifTransform, Skeleton};
+use crate::formats::nif::{self, Animation, CollisionMesh, Glow, NifTransform, Skeleton};
 use crate::game::collision::CollisionWorld;
 use crate::vfs::VirtualFileSystem;
 
@@ -34,6 +34,10 @@ pub struct Mechanism {
     spheres: Vec<([f32; 3], f32)>,
     /// Les corps solides et le nœud de chacun.
     solids: Vec<(Option<usize>, CollisionMesh)>,
+    /// La lumière que chaque séquence donne à ses sous-maillages, dans l'ordre des séquences.
+    lights: Vec<Vec<(usize, Glow)>>,
+    /// La séquence qui les anime sans qu'on la demande.
+    ambient: Option<usize>,
     /// Inverse de la pose de repos de chaque nœud, en repère du fichier.
     unrest: Vec<NifTransform>,
 }
@@ -49,7 +53,16 @@ impl Mechanism {
                 && (s.tracks.iter().any(|t| model.skeleton.find(&t.bone).is_some())
                     || s.fades.iter().any(|(name, _)| fades_out(&model.sequences, name) && model.model.submeshes.iter().any(|sub| &sub.name == name)))
         };
-        if !model.sequences.iter().any(moves) {
+        let idle = |s: &Animation| s.name.to_ascii_lowercase().ends_with("idle");
+        let mut lights = vec![Vec::new(); model.sequences.len()];
+        for (part, sub) in model.model.submeshes.iter().enumerate() {
+            for (sequence, glow) in &sub.animation.orders {
+                lights[*sequence].push((part, glow.clone()));
+            }
+        }
+        // Une enseigne ne bouge pas, mais un script l'allume et l'éteint.
+        let mut told = model.sequences.iter().zip(&lights).filter(|(s, _)| !idle(s));
+        if !model.sequences.iter().any(moves) && !told.any(|(_, lights)| !lights.is_empty()) {
             return None;
         }
         // Une pièce dont la peau tire sur plusieurs os n'est pas rigide : la déplacer d'un bloc la
@@ -63,6 +76,8 @@ impl Mechanism {
             names: model.model.submeshes.iter().map(|sub| sub.name.clone()).collect(),
             spheres: model.model.submeshes.iter().map(super::world::submesh_bounding_sphere).collect(),
             solids: model.solids,
+            ambient: model.sequences.iter().position(idle).filter(|&s| !lights[s].is_empty()),
+            lights,
             unrest: model.skeleton.rest_pose().iter().map(NifTransform::inverse).collect(),
             skeleton: model.skeleton,
             sequences: model.sequences,
@@ -163,6 +178,9 @@ struct Fixture {
     faded: Vec<bool>,
     /// Séquence en cours, et l'instant où elle en est.
     playing: Option<(usize, f32)>,
+    /// Séquence qui l'éclaire, et depuis quand : une lumière qui boucle n'en finit pas, et ne doit pas
+    /// faire passer la pièce pour une porte en train de s'ouvrir.
+    lit: Option<(usize, f32)>,
     /// A quitté sa pose d'origine.
     displaced: bool,
     /// Un script l'a retirée de la scène.
@@ -184,6 +202,8 @@ pub struct Fixtures {
     by_form: HashMap<u32, usize>,
     /// Rangs de celles qui bougent en ce moment.
     moving: Vec<usize>,
+    /// Rangs de celles dont la lumière varie.
+    glowing: Vec<usize>,
 }
 
 impl Fixtures {
@@ -211,10 +231,16 @@ impl Fixtures {
                 None => still.push(body),
             }
         }
-        if form == 0 {
+        // Un objet que rien ne commande ne sert ici qu'à porter la lumière que son lot a cédée.
+        if form == 0 && mechanism.ambient.is_none() {
             return;
         }
-        self.by_form.insert(form, self.list.len());
+        if mechanism.ambient.is_some() {
+            self.glowing.push(self.list.len());
+        }
+        if form != 0 {
+            self.by_form.insert(form, self.list.len());
+        }
         self.list.push(Fixture {
             form,
             placement,
@@ -224,6 +250,7 @@ impl Fixtures {
             pose: mechanism.skeleton.bones.iter().map(|b| b.rest).collect(),
             faded: vec![false; mechanism.bones.len()],
             playing: None,
+            lit: mechanism.ambient.map(|s| (s, 0.0)),
             displaced: false,
             absent: false,
             mechanism: mechanism.clone(),
@@ -260,12 +287,28 @@ impl Fixtures {
         let Some(&index) = self.by_form.get(&form) else { return false };
         let fixture = &mut self.list[index];
         let Some(sequence) = fixture.mechanism.sequence(sequence) else { return false };
-        fixture.playing = Some((sequence, fixture.mechanism.sequences[sequence].start));
         fixture.displaced = true;
-        if !self.moving.contains(&index) {
-            self.moving.push(index);
+        fixture.kindle(index, sequence, &mut self.glowing);
+        let played = &fixture.mechanism.sequences[sequence];
+        if fixture.mechanism.lights[sequence].is_empty() || !(played.tracks.is_empty() && played.fades.is_empty() && played.text_keys.is_empty()) {
+            fixture.playing = Some((sequence, played.start));
+            if !self.moving.contains(&index) {
+                self.moving.push(index);
+            }
         }
         true
+    }
+
+    /// `IsAnimPlaying` : cette séquence se joue-t-elle encore ? Sans nom, n'importe laquelle. Une
+    /// ambiance que rien n'a demandée ne compte pas.
+    pub fn is_playing(&self, form: u32, sequence: Option<&str>) -> bool {
+        let Some(fixture) = self.by_form.get(&form).map(|&i| &self.list[i]) else { return false };
+        let mechanism = &fixture.mechanism;
+        let wanted = |at: usize| sequence.is_none_or(|name| mechanism.sequences[at].name.eq_ignore_ascii_case(name));
+        let lit = fixture.lit.filter(|&(at, elapsed)| {
+            fixture.displaced && mechanism.lights[at].iter().any(|(_, glow)| !glow.is_over(elapsed))
+        });
+        fixture.playing.into_iter().chain(lit).any(|(at, _)| wanted(at))
     }
 
     /// La séquence d'une référence fait-elle elle-même son bruit ?
@@ -291,6 +334,7 @@ impl Fixtures {
         fixture.mechanism.pose(&mut fixture.pose, sequence, end);
         fixture.mechanism.fade(&mut fixture.faded, sequence, end);
         fixture.apply(renderer, collision);
+        fixture.kindle(index, sequence, &mut self.glowing);
     }
 
     /// Remet tout le lieu dans l'état d'une partie : chaque pièce dérangée revient à sa pose
@@ -304,7 +348,12 @@ impl Fixtures {
             fixture.pose = fixture.mechanism.skeleton.bones.iter().map(|b| b.rest).collect();
             fixture.faded.fill(false);
             fixture.apply(renderer, collision);
+            fixture.lit = fixture.mechanism.ambient.map(|s| (s, 0.0));
+            for (part, glow) in fixture.mechanism.lights.iter().flatten() {
+                renderer.light_body(fixture.handles + *part as u32, materials::resting(glow));
+            }
         }
+        self.glowing = (0..self.list.len()).filter(|&i| self.list[i].lit.is_some()).collect();
         for (form, group) in groups {
             self.settle(*form, group, renderer, collision);
         }
@@ -316,7 +365,7 @@ impl Fixtures {
 
     /// Les références à moins de `radius` d'un point.
     pub fn near(&self, at: [f32; 3], radius: f32, found: &mut dyn FnMut(u32)) {
-        for fixture in &self.list {
+        for fixture in self.list.iter().filter(|f| f.form != 0) {
             let p = fixture.placement.translation;
             if (0..3).map(|k| (p[k] - at[k]).powi(2)).sum::<f32>() <= radius * radius {
                 found(fixture.form);
@@ -375,11 +424,34 @@ impl Fixtures {
             fixture.playing = running.then_some((number, now));
             running
         });
+        self.glowing.retain(|&index| {
+            let fixture = &mut list[index];
+            let Some((sequence, elapsed)) = &mut fixture.lit else { return false };
+            let lights = &fixture.mechanism.lights[*sequence];
+            for (part, glow) in lights {
+                renderer.light_body(fixture.handles + *part as u32, materials::animated(glow, *elapsed));
+            }
+            // Le cran d'après : la dernière valeur d'une lumière qui s'éteint a été posée.
+            let running = lights.iter().any(|(_, glow)| !glow.is_over(*elapsed));
+            *elapsed += dt;
+            running
+        });
         cues
     }
 }
 
 impl Fixture {
+    /// Donne la main à la lumière d'une séquence. Les pièces qu'elle ne cite pas gardent la leur.
+    fn kindle(&mut self, index: usize, sequence: usize, glowing: &mut Vec<usize>) {
+        if self.mechanism.lights[sequence].is_empty() {
+            return;
+        }
+        self.lit = Some((sequence, 0.0));
+        if !glowing.contains(&index) {
+            glowing.push(index);
+        }
+    }
+
     /// Reporte la pose courante sur ce qu'on voit et sur ce qui arrête le joueur.
     fn apply(&self, renderer: &mut Renderer, collision: &mut CollisionWorld) {
         let mechanism = &self.mechanism;
@@ -431,6 +503,23 @@ mod tests {
         assert_eq!(sound_of("sound: DRSMetalOfficeSingle01Open\r\n"), Some("DRSMetalOfficeSingle01Open"));
         assert_eq!(sound_of("start"), None);
         assert_eq!(sound_of("Sound:"), None);
+    }
+
+    /// L'enseigne des Kings ne bouge pas : ses séquences l'allument et l'éteignent, rien de plus.
+    #[test]
+    #[ignore = "lit les archives du jeu"]
+    fn installed_kings_sign_is_lit_and_put_out_by_its_sequences() {
+        let vfs = VirtualFileSystem::mount(crate::vfs::installed_data()).unwrap();
+        let esm = crate::formats::esm::load(&vfs.data_path().join(crate::DEFAULT_ESM)).unwrap();
+        let sign = esm.forms_by_name["kingssign"];
+        let sign = Mechanism::load(&vfs, &esm.base_objects[&sign].model).expect("l'enseigne se commande");
+        let light = |name: &str| -> f32 {
+            let sequence = sign.sequence(name).expect(name);
+            let brightest = |glow: &Glow| (0..40).map(|i| glow.at(i as f32 * 0.25)).map(|(c, force)| c[0].max(c[1]).max(c[2]) * force).fold(0.0, f32::max);
+            sign.lights[sequence].iter().map(|(_, glow)| brightest(glow)).sum()
+        };
+        println!("Left {} Right {}", light("Left"), light("Right"));
+        assert!(light("Left").min(light("Right")) < 0.5 && light("Left").max(light("Right")) > 1.0);
     }
 
     /// Cueillir une plante lui ôte ses fruits, et les lui rendre la remet comme elle était.

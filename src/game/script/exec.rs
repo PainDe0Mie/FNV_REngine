@@ -1806,7 +1806,7 @@ impl Machine {
             // --- Les serrures, les portes et les coffres : voir `things`. ---
             Func::AddItem | Func::RemoveItem | Func::GetItemCount | Func::RemoveAllItems | Func::Lock
             | Func::Unlock | Func::GetLocked | Func::GetLockLevel | Func::GetOpenState | Func::SetOpenState
-            | Func::SwapTexture | Func::PlayMagicShader | Func::StopMagicShader | Func::SetRumble | Func::SetSecuritronExpression | Func::ExitGame | Func::PlayGroup | Func::PlaySound | Func::PlaySound3D | Func::PlayMusic | Func::ShowBarterMenu | Func::ShowRecipeMenu | Func::ShowRepairMenu => {
+            | Func::SwapTexture | Func::PlayMagicShader | Func::StopMagicShader | Func::SetRumble | Func::SetSecuritronExpression | Func::ExitGame | Func::PlayGroup | Func::IsAnimPlaying | Func::PlaySound | Func::PlaySound3D | Func::PlayMusic | Func::ShowBarterMenu | Func::ShowRecipeMenu | Func::ShowRepairMenu => {
                 self.call_things(func, on, values, raw)
             }
             Func::AddNote => {

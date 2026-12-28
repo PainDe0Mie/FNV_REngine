@@ -635,7 +635,7 @@ const TABLE: &[(&str, Func, Support)] = &[
     ("isxbox", Func::IsConsole, Support::Kept),
     ("pcb", Func::PurgeCellBuffers, Support::Kept),
     ("purgecellbuffers", Func::PurgeCellBuffers, Support::Kept),
-    ("isanimplaying", Func::IsAnimPlaying, Support::Pending("une séquence passe pour finie dès qu'elle commence")),
+    ("isanimplaying", Func::IsAnimPlaying, Support::Kept),
     ("getchallengecompleted", Func::GetChallengeCompleted, Support::Kept),
     ("getcasinowinningslevel", Func::GetCasinoWinningsLevel, Support::Kept),
     ("showblackjackmenuparams", Func::ShowBlackjackMenu, Support::Kept),

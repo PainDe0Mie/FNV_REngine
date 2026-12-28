@@ -102,6 +102,8 @@ pub(crate) struct Hostiles {
     drawn: HashSet<u32>,
     /// Les coups lancés qui n'ont pas encore porté.
     blows: Vec<Blow>,
+    /// Le tour de ceux dont on regarde l'arme : voir [`App::sling_weapons`].
+    turn: usize,
     /// Temps avant le prochain repérage.
     look: f32,
     /// Ceux qui viennent réclamer leur bien, tant qu'ils marchent.
@@ -224,6 +226,7 @@ impl App {
         let exposed = self.player.mode == Mode::FirstPerson && self.character.health > 0.0;
         let chest = self.chest();
         let residents = self.residents();
+        self.sling_weapons();
 
         self.hostiles.look -= dt;
         if exposed && self.hostiles.look <= 0.0 {
@@ -523,6 +526,27 @@ impl App {
         let Some(time) = cast.draw_weapon(renderer, vfs, &contents, actor, weapon) else { return 0.0 };
         self.hostiles.drawn.insert(actor);
         time
+    }
+
+    /// Montre aux gens en scène l'arme qu'ils portent, un par image : rangée, elle est à leur dos ou à leur
+    /// hanche. Le choix n'est pas retenu : il se refera, sur l'état du moment, s'il faut se battre.
+    fn sling_weapons(&mut self) {
+        let Some(cast) = self.scene.cast_here() else { return };
+        self.hostiles.turn = self.hostiles.turn.wrapping_add(1);
+        let actor = cast.stage_member(self.hostiles.turn);
+        if actor == 0 || self.hostiles.drawn.contains(&actor) || self.scene.machine.is_dead(actor) {
+            return;
+        }
+        let known = self.hostiles.attacks.contains_key(&actor);
+        let weapon = self.weapon_in_hand(actor);
+        if !known {
+            self.hostiles.attacks.remove(&actor);
+        }
+        let (Some(renderer), Some(vfs)) = (self.renderer.as_mut(), self.vfs.as_ref()) else { return };
+        let contents = self.scene.contents.clone();
+        if let Some(cast) = self.scene.cast_here() {
+            cast.sling(renderer, vfs, &contents, actor, weapon);
+        }
     }
 
     /// Les coups de près dont l'instant est venu : ils portent si l'attaquant est encore debout et

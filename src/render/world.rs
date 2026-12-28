@@ -787,7 +787,10 @@ impl Rig {
         let world = self.skeleton.to_world(&animation::local_pose(&self.skeleton, &self.idle, time));
         let (mut positions, mut normals) = (Vec::new(), Vec::new());
         let mut posed = 0;
-        let carried = self.carry(model.carrier.as_deref()).filter(|_| worn).map(|hold| self.frame(&world, &hold));
+        let carried = self.carry(model.carrier.as_deref()).filter(|_| worn).map(|hold| {
+            let frame = self.frame(&world, &hold);
+            self.lean(model).map_or(frame, |lean| nif::NifTransform::combine(&frame, &lean))
+        });
 
         for sub in model.submeshes.iter_mut() {
             if sub.animation.fabric.is_some() {
@@ -830,8 +833,17 @@ impl Rig {
         match carrier {
             Some(bone) if !bone.eq_ignore_ascii_case(HEAD_BONE) => self.skeleton.find(bone).map(Hold::Rigid),
             _ if self.human => self.skeleton.find(HEAD_BONE).map(Hold::Bone),
-            _ => None,
+            Some(bone) => self.skeleton.find(bone).map(Hold::Rigid),
+            None => None,
         }
+    }
+
+    /// Ce qui oriente la pièce rigide d'une créature dans le repère de son os : la racine de son fichier.
+    ///
+    /// Les 58 pièces de ce genre s'y rangent toutes ainsi. Le dôme des protectrons, le chapeau de Primm
+    /// Slim et les yeux des chiens y ont leur quart de tour ; les autres, une racine sans rotation.
+    fn lean(&self, model: &nif::NifModel) -> Option<nif::NifTransform> {
+        model.root.filter(|_| !self.human && model.carrier.is_some())
     }
 
     /// Le repère où poser une pièce tenue en bloc, la pose du squelette étant résolue dans `world`.
@@ -947,11 +959,16 @@ fn all_shapes(rig: &Rig, model: &nif::NifModel, on_head: bool, worn: bool) -> Ve
             (false, None) => rig.carry(model.carrier.as_deref()).filter(|_| worn),
         };
         let Some(hold) = hold else { continue };
+        let (mut positions, mut normals) = (sub.positions.clone(), normals_or_computed(sub));
+        if let Some(lean) = rig.lean(model).filter(|_| sub.skin.is_none() && !on_head) {
+            positions.iter_mut().for_each(|p| *p = lean.apply_point(*p));
+            normals.iter_mut().for_each(|n| *n = lean.apply_normal(*n));
+        }
         rest.push(RestShape {
             morphs: None,
             sub: number,
-            positions: sub.positions.clone(),
-            normals: normals_or_computed(sub),
+            positions,
+            normals,
             hold,
             sections: sub.sections.clone(),
             cap: sub.dismember_cap,
@@ -1741,6 +1758,7 @@ impl Cast {
                     self.glance(&mut gazes[person], &mut world, person, mark, held);
                 }
                 self.enliven(&mut poises[person], person, &matrix, &mut world);
+                self.hang(person, &mut world);
                 if world.len() == rig.skeleton.bones.len() {
                     let prop = self.prop_frame(person, &world);
                     world.push(prop);
@@ -1831,16 +1849,16 @@ impl Cast {
             *last = who.yaw;
             let motion = animator::Motion { speed: who.speed, heading: who.drift, turn: -turned / dt };
             let footfall = animator.step(&rig.moves, build, motion, dt);
-            // L'arme vient d'être sortie, ou finit d'être rangée : ses pièces changent.
-            if self.drawn.get(&person).is_some_and(|drawn| drawn.shown != animator.holding()) {
-                self.dirty = true;
-            }
             let near: f32 = (0..3).map(|a| (who.position[a] - eye[a]).powi(2)).sum();
             if let Some(footfall) = footfall
                 && near <= HEARING * HEARING
             {
                 self.footfalls.push((who.position, footfall));
             }
+        }
+        // Une arme vient d'être sortie ou rangée, ou son porteur de s'asseoir : ses pièces changent.
+        if self.crowd.on_stage().iter().any(|&person| self.drawn.get(&person).is_some_and(|drawn| drawn.shown != self.bears(person))) {
+            self.dirty = true;
         }
     }
 
@@ -1952,6 +1970,10 @@ impl Cast {
             let pieces = self.outfits[outfit].parts.clone();
             let mut pieces = self.carved(person, pieces, outfit);
             let parts = pieces.len();
+            let bears = self.bears(person);
+            if let Some(drawn) = self.drawn.get_mut(&person) {
+                drawn.shown = bears;
+            }
             // Un habitant entre en scène tout entier ou pas du tout : à moitié dessiné, il serait
             // à la fois animé et statufié, chaque moitié dans une pose différente. Et une tenue
             // dont aucun morceau n'a de texture ne monte pas du tout, faute de quoi on lui
@@ -1963,9 +1985,8 @@ impl Cast {
                 }
                 continue;
             }
-            // L'arme en plus, s'il la tient et s'il reste de la place.
-            if let Some(drawn) = self.drawn.get_mut(&person) {
-                drawn.shown = arsenal::in_hand(self.animators.get(person));
+            // L'arme en plus, en main ou rangée, s'il reste de la place.
+            if let Some(drawn) = self.drawn.get(&person) {
                 if drawn.shown && slot + parts + drawn.kit.parts.len() <= self.filled.len() {
                     pieces.extend_from_slice(&drawn.kit.parts);
                 }
@@ -5982,6 +6003,30 @@ mod tests {
         };
         contents.packages.insert(40, job(package::PATROL, Place::Linked));
         contents.packages.insert(41, job(package::TRAVEL, Place::Reference(20)));
+    /// Le chapeau de Primm Slim est posé à plat au-dessus de sa tête, et le dôme de Rex sur la sienne.
+    #[test]
+    #[ignore = "lit les archives du jeu"]
+    fn installed_creatures_wear_what_goes_on_their_head() {
+        let vfs = VirtualFileSystem::mount(crate::vfs::installed_data()).unwrap();
+        for (folder, piece) in [("protectron", "cowboyhat"), ("dog", "rex_skullcap")] {
+            let rig = Rig::creature(&vfs, &format!(r"creatures\{folder}\skeleton.nif")).unwrap();
+            let mut model = nif::parse(&vfs.read_mesh(&format!(r"creatures\{folder}\{piece}.nif")).unwrap()).unwrap();
+            assert!(rig.pose(&mut model, 0.0, true) > 0, "{piece} n'est pas porté");
+            let world = rig.skeleton.to_world(&animation::local_pose(&rig.skeleton, &rig.idle, 0.0));
+            let head = world[rig.skeleton.find(HEAD_BONE).unwrap()].translation;
+            let points = &model.submeshes[0].positions;
+            let span = |axis: usize| {
+                let (low, high) = points.iter().fold((f32::MAX, f32::MIN), |(l, h), p| (l.min(p[axis]), h.max(p[axis])));
+                (low - head[axis], high - head[axis])
+            };
+            let [across, along, up] = [0, 1, 2].map(span);
+            println!("{piece} : {across:?} {along:?} {up:?}");
+            // Centré d'un côté à l'autre, plus large que haut, et au-dessus de l'os.
+            assert!((across.0 + across.1).abs() < 4.0 && across.1 - across.0 > up.1 - up.0, "{piece}");
+            assert!(up.1 > 3.0 && up.0 > -6.0, "{piece}");
+        }
+    }
+
         contents.packages.insert(42, job(package::TRAVEL, Place::Reference(13)));
         contents.open_worlds(1);
 

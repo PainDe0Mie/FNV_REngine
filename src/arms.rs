@@ -18,6 +18,7 @@ use crate::brawl::Lunge;
 use crate::formats::esm::{EsmContents, ItemKind, Weapon, vats::Part};
 use crate::render::camera::vec3_dot;
 use std::collections::HashMap;
+use winit::keyboard::KeyCode;
 use crate::game::script::point;
 use crate::game::vats::in_hand;
 
@@ -53,6 +54,8 @@ pub(crate) struct Trigger {
     burst: Option<Burst>,
     shot_on_press: bool,
     reload: Option<reload::Reload>,
+    /// Depuis combien de temps la touche de rechargement est tenue : voir [`App::hold_ready`].
+    ready: Option<f32>,
     /// Temps avant que le coup parti ne porte.
     blow: Option<f32>,
 }
@@ -279,6 +282,32 @@ impl App {
         self.start_reload(&weapon);
     }
 
+    /// La touche de rechargement s'enfonce. Rangée, l'arme sort tout de suite ; sortie, il faut attendre
+    /// de savoir si on relâche, pour recharger, ou si on insiste, pour la ranger.
+    pub(crate) fn press_ready(&mut self) {
+        match self.scene.machine.player().weapon_out && !self.player.swimming {
+            true => self.trigger.ready = Some(0.0),
+            false => self.ready_or_reload(),
+        }
+    }
+
+    /// Relâchée tôt, la touche recharge ; tenue une demi-seconde, elle range l'arme, comme dans le jeu.
+    fn hold_ready(&mut self, dt: f32) {
+        const INSISTS: f32 = 0.5;
+        let Some(held) = self.trigger.ready.take() else { return };
+        if !self.in_control() {
+            return;
+        }
+        if !self.pressed.contains(&KeyCode::KeyR) {
+            self.ready_or_reload();
+        } else if held + dt < INSISTS {
+            self.trigger.ready = Some(held + dt);
+        } else {
+            self.let_go();
+            self.scene.machine.set_weapon_out(false);
+        }
+    }
+
     /// Un menu ou une machine prend la main : le bouton se relâche sans que le coup préparé ne parte.
     pub(crate) fn let_go(&mut self) {
         self.mouse_fire = false;
@@ -309,6 +338,7 @@ impl App {
     /// Le temps passe pour la détente : cadence, rechargement, et le feu continu d'une arme
     /// automatique.
     pub(crate) fn tick_weapon(&mut self, dt: f32) {
+        self.hold_ready(dt);
         let player = self.scene.machine.player();
         let late = self.trigger.elapse(dt, player.weapon_out.then_some(player.weapon));
         if let Some(left) = self.trigger.blow {

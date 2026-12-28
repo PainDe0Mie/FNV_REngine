@@ -236,6 +236,33 @@ mod tests {
         assert_eq!(app.ammo_readout().unwrap(), "6/1");
     }
 
+    /// R relâché recharge ; tenu, il range l'arme ; rangée, il la sort aussitôt.
+    #[test]
+    fn holding_the_reload_key_puts_the_weapon_away() {
+        let mut app = gun(12, 8);
+        app.tick_weapon(2.);
+        assert!(!app.reloading() && app.scene.machine.player().weapon_out);
+        app.player.mode = crate::game::player::Mode::FirstPerson;
+        app.controls_allowed = true;
+        app.pressed.insert(winit::keyboard::KeyCode::KeyR);
+        app.press_ready();
+        app.tick_weapon(0.3);
+        assert!(app.scene.machine.player().weapon_out);
+        app.tick_weapon(0.3);
+        assert!(!app.scene.machine.player().weapon_out && !app.reloading());
+        // Toujours enfoncée, elle ne la ressort pas.
+        app.tick_weapon(1.);
+        assert!(!app.scene.machine.player().weapon_out);
+        app.pressed.clear();
+        app.press_ready();
+        assert!(app.scene.machine.player().weapon_out);
+
+        app.scene.machine.give(2, 1);
+        app.press_ready();
+        app.tick_weapon(0.01);
+        assert!(app.scene.machine.player().weapon_out);
+    }
+
     #[test]
     fn a_detachable_magazine_still_loads_in_one_go() {
         let mut app = gun(12, 8);

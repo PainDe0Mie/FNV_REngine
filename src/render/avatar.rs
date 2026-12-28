@@ -64,6 +64,8 @@ pub struct Avatar {
     /// L'arme équipée (`WEAP`) et ses pièces, à la suite de celles du corps dans `parts`.
     weapon: u32,
     weapon_parts: usize,
+    /// La tenue de cette arme, qui dit où elle pend une fois rangée.
+    weapon_stance: Option<Stance>,
     pub(crate) reload: ReloadClips,
     /// Les gestes d'attaque, et l'arme pour laquelle ils ont été lus.
     attacks: Option<(u32, Vec<Arc<Clip>>)>,
@@ -103,6 +105,7 @@ impl Avatar {
             forced: None,
             weapon: 0,
             weapon_parts: 0,
+            weapon_stance: None,
             reload: ReloadClips::default(),
             attacks: None,
             blows: 0,
@@ -248,6 +251,7 @@ impl Avatar {
             Some(record) => Stance::of_weapon(record.anim_type),
             None => Stance::HandToHand,
         };
+        self.weapon_stance = contents.weapons.contains_key(&weapon).then_some(stance);
         if let Some(animator) = self.animator.as_mut() {
             animator.arm(&rig.moves, stance, out);
         }
@@ -494,14 +498,20 @@ impl Avatar {
         let center = [feet[0], feet[1], feet[2] + self.head_height * 0.5];
         let sphere = self.doll.as_ref().map_or((center, RADIUS), |doll| (doll.heart(), doll.extent()));
         let holding = animator.holding();
+        // Rangée, l'arme pend au dos ou à la hanche.
+        let sheathed = self.weapon_stance.and_then(|stance| animator.sheathed(&rig.moves, stance));
+        if let (Some(sheath), Some(bone)) = (sheathed, rig.skeleton.find(arsenal::WEAPON_BONE)) {
+            world[bone] = sheath.on(&world);
+        }
+        let borne = holding || sheathed.is_some();
         let first_weapon_part = self.parts.len() - self.weapon_parts;
         self.muzzle = arsenal::tip(self.parts[first_weapon_part..].iter().flat_map(|part| &part.positions))
             .filter(|_| holding)
             .and_then(|tip| Some(world.get(rig.skeleton.find(arsenal::WEAPON_BONE)?)?.apply_point(tip)))
             .map(|point| world::transform_point(&placed, point));
         for (number, part) in self.parts.iter().enumerate() {
-            // L'arme n'est dans la main que sortie : rangée, elle n'est pas montrée.
-            if number >= first_weapon_part && !holding {
+            // Une arme lourde n'a pas de place où pendre : rangée, elle n'est pas montrée.
+            if number >= first_weapon_part && !borne {
                 self.skinned[number].clear();
                 self.skinned[number].extend(part.vertices.iter().map(|v| ModelVertex { position: [0.0; 3], ..*v }));
             } else {

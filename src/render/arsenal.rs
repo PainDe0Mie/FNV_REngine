@@ -84,6 +84,52 @@ impl Cast {
         gesture.map_or(0.0, |gesture| gesture.remaining())
     }
 
+    /// La référence d'un habitant en scène, chacun son tour ; zéro s'il n'y a personne.
+    pub fn stage_member(&self, turn: usize) -> u32 {
+        let stage = self.crowd.on_stage();
+        stage.get(turn % stage.len().max(1)).map_or(0, |&person| self.crowd.people()[person].reference)
+    }
+
+    /// Lui met son arme au dos ou à la hanche, sans la sortir. Rend `false` s'il l'a déjà, ou s'il se bat.
+    pub fn sling(&mut self, renderer: &mut Renderer, vfs: &VirtualFileSystem, contents: &esm::EsmContents, reference: u32, weapon: u32) -> bool {
+        let Some(person) = self.resident(reference) else { return false };
+        let who = &self.crowd.people()[person];
+        let outfit = &self.outfits[who.body];
+        let busy = in_hand(self.animators.get(person));
+        if busy || who.presence != people::Presence::Here || outfit.parts.is_empty() || self.drawn.get(&person).is_some_and(|d| d.kit.weapon == weapon) {
+            return false;
+        }
+        let kit = self.kit(renderer, vfs, contents, outfit.rig, weapon);
+        self.drawn.insert(person, Drawn { kit, shown: false, blows: 0 });
+        self.dirty = true;
+        true
+    }
+
+    /// Son arme est à montrer : tenue, ou rangée là où sa sorte se range. Couché, on la pose.
+    pub(super) fn bears(&self, person: usize) -> bool {
+        let Some(drawn) = self.drawn.get(&person) else { return false };
+        in_hand(self.animators.get(person))
+            || (self.rig_of(person).moves.sheath(drawn.kit.stance).is_some() && self.crowd.people()[person].sitting.is_none())
+    }
+
+    /// Met son arme rangée à sa place, la pose de `person` étant résolue dans `world`.
+    pub(super) fn hang(&self, person: usize, world: &mut [nif::NifTransform]) {
+        let (Some(drawn), Some((animator, _))) = (self.drawn.get(&person), self.animators.get(person)) else { return };
+        let rig = self.rig_of(person);
+        if let (Some(sheath), Some(bone)) = (animator.sheathed(&rig.moves, drawn.kit.stance), rig.skeleton.find(WEAPON_BONE)) {
+            world[bone] = sheath.on(world);
+        }
+    }
+
+    fn kit(&mut self, renderer: &mut Renderer, vfs: &VirtualFileSystem, contents: &esm::EsmContents, rank: usize, weapon: u32) -> Arc<Kit> {
+        if let Some(kit) = self.arsenal.get(&(rank, weapon)) {
+            return kit.clone();
+        }
+        let kit = Arc::new(self.read_kit(renderer, vfs, contents, rank, weapon));
+        self.arsenal.insert((rank, weapon), kit.clone());
+        kit
+    }
+
     /// Fait sortir son arme à cet habitant, ou lever les poings si `weapon` vaut 0. Rend le temps
     /// qu'il lui faut, ou `None` s'il la tient déjà ou n'est pas d'ici.
     pub fn draw_weapon(
@@ -105,14 +151,7 @@ impl Cast {
             return None;
         }
         let rank = outfit.rig;
-        let kit = match self.arsenal.get(&(rank, weapon)) {
-            Some(kit) => kit.clone(),
-            None => {
-                let kit = Arc::new(self.read_kit(renderer, vfs, contents, rank, weapon));
-                self.arsenal.insert((rank, weapon), kit.clone());
-                kit
-            }
-        };
+        let kit = self.kit(renderer, vfs, contents, rank, weapon);
         // On ne se bat pas assis.
         self.crowd.rise(person);
         let moves = &self.rigs.list[rank].moves;
@@ -215,7 +254,7 @@ impl Cast {
 
     /// Relève la bouche de l'arme de `person`, sa pose étant résolue dans `world`.
     pub(super) fn note_muzzle(&mut self, person: usize, matrix: &[[f32; 4]; 4], world: &[nif::NifTransform]) {
-        let Some(drawn) = self.drawn.get(&person) else { return };
+        let Some(drawn) = self.drawn.get(&person).filter(|_| in_hand(self.animators.get(person))) else { return };
         if let Some((bone, tip)) = drawn.kit.muzzle
             && let Some(hand) = world.get(bone)
         {

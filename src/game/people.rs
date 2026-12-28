@@ -143,7 +143,7 @@ pub enum Habit {
 
 impl Habit {
     fn suits(self, kind: SeatKind) -> bool {
-        (self == Habit::Sleep) == kind.is_bed()
+        kind != SeatKind::Cross && (self == Habit::Sleep) == kind.is_bed()
     }
 }
 
@@ -211,10 +211,13 @@ pub enum SeatKind {
     /// À même le sol.
     FloorLeft,
     FloorRight,
+    /// Une croix de la Légion (`nv_crucifixfurniture.nif`). On n'y va pas de soi-même : seul un paquet qui
+    /// envoie à cette croix-là y met quelqu'un.
+    Cross,
 }
 
 impl SeatKind {
-    pub const ALL: [SeatKind; 11] = [
+    pub const ALL: [SeatKind; 12] = [
         SeatKind::Left,
         SeatKind::Right,
         SeatKind::Back,
@@ -226,6 +229,7 @@ impl SeatKind {
         SeatKind::MatRight,
         SeatKind::FloorLeft,
         SeatKind::FloorRight,
+        SeatKind::Cross,
     ];
 
     /// D'après le numéro du repère. Les autres (comptoir du barman, murs où s'adosser) ne sont
@@ -245,6 +249,7 @@ impl SeatKind {
             SeatKind::MatRight => 4,
             SeatKind::FloorLeft => 5,
             SeatKind::FloorRight => 6,
+            SeatKind::Cross => 10,
             SeatKind::Left => 11,
             SeatKind::Right => 12,
             SeatKind::Back => 13,
@@ -902,11 +907,20 @@ impl Crowd {
     /// Met cet habitant là où son occupation l'aurait déjà mené : voir [`Crowd::settle_in`]. Celui qu'on
     /// attend d'ailleurs est encore absent.
     pub fn install(&mut self, number: usize) {
-        let person = &self.people[number];
-        let Errand::Sandbox { home, radius, habit } = person.errand else { return };
-        if person.sitting.is_some() {
+        if self.people[number].sitting.is_some() {
             return;
         }
+        if let Some(cross) = self.cross_of(number) {
+            self.release(number);
+            self.sit_down(number, cross, ALL_NIGHT);
+            if let Some(sitting) = &mut self.people[number].sitting {
+                sitting.stage = SitStage::Seated;
+                sitting.time = (shuffle(cross as u32 ^ 0xA11) % 1000) as f32 / 100.0;
+            }
+            return;
+        }
+        let person = &self.people[number];
+        let Errand::Sandbox { home, radius, habit } = person.errand else { return };
         // Le lit d'un dormeur est celui de sa chambre, où que la journée l'ait laissé.
         let (around, reach) = match habit {
             Habit::Sleep => (home, f32::INFINITY),
@@ -941,6 +955,14 @@ impl Crowd {
             sitting.stage = SitStage::Seated;
             sitting.time = (shuffle(sitting.seat as u32 ^ 0xA11) % 1000) as f32 / 100.0;
         }
+    }
+
+    /// La croix où son paquet l'envoie. À Nipton comme au Fort, les suppliciés sont posés à côté, avec un
+    /// paquet de voyage vers le meuble : le jeu les y attache d'emblée.
+    fn cross_of(&self, number: usize) -> Option<usize> {
+        let Errand::Patrol { markers, .. } = &self.people[number].errand else { return None };
+        let &[goal] = markers.as_slice() else { return None };
+        self.seats.iter().position(|seat| seat.kind == SeatKind::Cross && !seat.taken && distance(seat.entry, goal) < 1.0)
     }
 
     /// Un habitant en ronde libre (`Sandbox`) qui cherche un nouveau but : une fois sur deux, une

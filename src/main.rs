@@ -4358,7 +4358,7 @@ impl App {
                 self.open_vats();
             }
             // R comme dans le jeu : sortir l'arme, ou recharger.
-            KeyCode::KeyR if self.in_control() => self.ready_or_reload(),
+            KeyCode::KeyR if self.in_control() => self.press_ready(),
             // F comme dans le jeu : changer de point de vue.
             KeyCode::KeyF if self.in_control() => {
                 self.toggle_view();

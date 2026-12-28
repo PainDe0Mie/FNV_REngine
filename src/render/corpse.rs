@@ -17,7 +17,7 @@ use std::collections::HashMap;
 
 use rayon::prelude::*;
 
-use super::{Cast, Rig, maim};
+use super::{Cast, Rig, arsenal, maim};
 use crate::formats::esm::vats;
 use crate::formats::esm::laid::Laid;
 use crate::formats::nif::NifTransform;
@@ -356,7 +356,7 @@ impl Cast {
 
     /// Lui fait lâcher ce qu'il tenait.
     fn let_go(&self, person: usize, rig: &Rig, pose: &[NifTransform], doll: &mut Doll) {
-        if let Some(drawn) = self.drawn.get(&person).filter(|drawn| drawn.shown) {
+        if let Some(drawn) = self.drawn.get(&person).filter(|drawn| drawn.shown && arsenal::in_hand(self.animators.get(person))) {
             drop_weapon(doll, rig, pose, drawn.kit.parts.iter().flat_map(|&part| &self.parts[part].positions));
         }
     }

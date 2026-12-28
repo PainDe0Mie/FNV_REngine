@@ -329,11 +329,13 @@ impl Clip {
     /// pour un tir, 0,3 s pour un coup de couteau, 0,57 s pour une batte, 0,33 s pour la morsure
     /// d'un gecko. Zéro pour une séquence qui n'en porte pas.
     pub fn hit(&self) -> f32 {
-        self.animation
-            .text_keys
-            .iter()
-            .find(|(_, text)| text.trim().eq_ignore_ascii_case("hit"))
-            .map_or(0.0, |(time, _)| (time - self.animation.start).max(0.0))
+        self.key("hit").unwrap_or(0.0)
+    }
+
+    /// L'instant d'un de ses repères, depuis son début.
+    fn key(&self, name: &str) -> Option<f32> {
+        let (time, _) = self.animation.text_keys.iter().find(|(_, text)| text.trim().eq_ignore_ascii_case(name))?;
+        Some((time - self.animation.start).max(0.0))
     }
 }
 
@@ -470,6 +472,47 @@ pub fn read_clip(vfs: &VirtualFileSystem, skeleton: &Skeleton, path: &str) -> Op
     }
 }
 
+/// Où pend une arme rangée : au dos pour ce qui se tient à deux mains, à la hanche pour le reste.
+///
+/// La séquence qui range finit par changer le nœud `Weapon` de parent (son repère
+/// `prn: Bip01 Spine2`), et sa piste donne alors la place de l'arme dans ce nouveau repère. Le saut
+/// d'un repère à l'autre se fait à l'instant `Detach`, et à `Attach` quand on dégaine.
+#[derive(Debug, Clone, Copy)]
+pub struct Sheath {
+    parent: usize,
+    place: NifTransform,
+    /// Quand la main la lâche, en rangeant, et la prend, en dégainant.
+    leaves: f32,
+    grips: f32,
+}
+
+impl Sheath {
+    /// La place de l'arme, le corps étant résolu dans `world`.
+    pub fn on(&self, world: &[NifTransform]) -> NifTransform {
+        NifTransform::combine(&world[self.parent], &self.place)
+    }
+
+    /// Celles que donnent ces séquences.
+    fn all(skeleton: &Skeleton, actions: &HashMap<(Stance, Action), Clip>) -> HashMap<Stance, Sheath> {
+        let Some(weapon) = skeleton.find("Weapon") else { return HashMap::new() };
+        let of = |stance: Stance| {
+            let clip = actions.get(&(stance, Action::Unequip))?;
+            let parent = clip.animation.text_keys.iter().rev().find_map(|(_, text)| {
+                let (key, name) = text.trim().split_once(':')?;
+                key.eq_ignore_ascii_case("prn").then(|| skeleton.find(name.trim()))?
+            })?;
+            // Une arme lourde reste dans la main : elle n'a pas de place à elle.
+            if Some(parent) == skeleton.bones[weapon].parent {
+                return None;
+            }
+            let place = clip.sample(skeleton, clip.animation.duration())[weapon];
+            let grips = actions.get(&(stance, Action::Equip)).and_then(|equip| equip.key("attach")).unwrap_or(0.0);
+            Some(Sheath { parent, place, leaves: clip.key("detach").unwrap_or(0.0), grips })
+        };
+        Stance::ARMED.into_iter().filter(|&stance| stance != Stance::HandToHand).filter_map(|stance| Some((stance, of(stance)?))).collect()
+    }
+}
+
 /// Les séquences de déplacement : mains vides par morphologie, et celles de chaque arme.
 #[derive(Default)]
 pub struct Moves {
@@ -478,6 +521,7 @@ pub struct Moves {
     /// marche en avant et les quatre courses. Les autres se font avec les jambes mains vides.
     armed: HashMap<(Stance, Group), Clip>,
     actions: HashMap<(Stance, Action), Clip>,
+    sheaths: HashMap<Stance, Sheath>,
     /// Les os du haut du corps, par rang : voir [`UPPER_BODY`].
     upper: Vec<bool>,
 }
@@ -517,7 +561,8 @@ impl Moves {
                 }
             }
         }
-        Moves { clips, armed, actions, upper: upper_body(skeleton) }
+        let sheaths = Sheath::all(skeleton, &actions);
+        Moves { clips, armed, actions, sheaths, upper: upper_body(skeleton) }
     }
 
     /// Les séquences d'une créature, rangées dans le dossier de son squelette : repos et pivots à la
@@ -555,7 +600,8 @@ impl Moves {
                 }
             }
         }
-        Moves { clips, armed, actions, upper: upper_body(skeleton) }
+        let sheaths = Sheath::all(skeleton, &actions);
+        Moves { clips, armed, actions, sheaths, upper: upper_body(skeleton) }
     }
 
     /// Les séquences accroupies : pas, pivots et repos (`sneakmtforward.kf`…), et la visée de chaque
@@ -615,7 +661,12 @@ impl Moves {
             .collect();
         // Tout le squelette est « le haut » : il n'y a que des bras.
         let upper = vec![true; skeleton.bones.len()];
-        Moves { clips, armed, actions, upper }
+        Moves { clips, armed, actions, upper, ..Moves::default() }
+    }
+
+    /// Où pend une arme de cette tenue, rangée.
+    pub fn sheath(&self, stance: Stance) -> Option<&Sheath> {
+        self.sheaths.get(&stance)
     }
 
     /// Cette tenue a-t-elle ses propres pas ?
@@ -709,6 +760,8 @@ pub struct Sits {
     /// Le nœud d'accumulation, dont la piste dit de combien la racine avance pour atteindre le
     /// siège : 54 unités pour une chaise abordée de face.
     root: Option<String>,
+    /// Le nœud qu'il porte, qui tient tout le corps, et le quart de tour que la racine lui donne au repos.
+    body: Option<(String, NifTransform)>,
 }
 
 impl Sits {
@@ -728,14 +781,20 @@ impl Sits {
                 SeatKind::MatRight => ("floorbedrightenter", "floorbedrightexit", "floorbeddynamicidle"),
                 SeatKind::FloorLeft => ("floorsleepleftenter", "floorsleepleftexit", "floorsleepdynamicidle"),
                 SeatKind::FloorRight => ("floorsleeprightenter", "floorsleeprightexit", "floorsleepdynamicidle"),
+                SeatKind::Cross => ("specialidle_nvcrucifixenter", "specialidle_nvcrucifixexit", "dynamicidle_nvcrucifiedidle"),
             };
             let read = |stem: &str| read_clip(vfs, skeleton, &format!(r"{idle}\{stem}.kf"));
             if let (Some(enter), Some(exit), Some(sit)) = (read(enter), read(exit), read(sit)) {
                 clips.insert(kind, (enter, exit, sit));
             }
         }
-        let root = animation::accumulation_node(skeleton).map(|bone| skeleton.bones[bone].name.clone());
-        Sits { clips, root }
+        let node = animation::accumulation_node(skeleton);
+        let root = node.map(|bone| skeleton.bones[bone].name.clone());
+        let body = node.and_then(|node| {
+            let body = skeleton.bones.iter().find(|bone| bone.parent == Some(node))?;
+            Some((body.name.clone(), NifTransform { translation: [0.0; 3], scale: 1.0, ..skeleton.bones[node].rest }))
+        });
+        Sits { clips, root, body }
     }
 
     pub fn len(&self) -> usize {
@@ -792,6 +851,27 @@ impl Sits {
     /// tel qu'il s'y tenait (x à droite, y devant). L'entrée part du repère ; la sortie y ramène.
     pub fn offset(&self, kind: SeatKind, stage: SitStage, time: f32) -> [f32; 2] {
         let Some((enter, exit, _)) = self.clips.get(&kind) else { return [0.0; 2] };
+        let track = |clip: &'_ Clip, name: &str| clip.animation.tracks.iter().position(|t| t.bone.eq_ignore_ascii_case(name));
+        // Les séquences de la croix n'ont pas de piste pour la racine : elles posent le corps droit devant
+        // le repère, au pied du montant, et le quart de tour de repos l'enverrait 59 unités sur le côté.
+        let aside = |clip: &Clip, at: f32| -> Option<[f32; 2]> {
+            let (body, turn) = self.body.as_ref()?;
+            if track(clip, self.root.as_deref()?).is_some() {
+                return None;
+            }
+            let at = clip.animation.start + at.clamp(0.0, clip.animation.duration());
+            let there = clip.animation.tracks[track(clip, body)?].translation.sample(at)?;
+            let turned = turn.apply_point(there);
+            Some([there[0] - turned[0], there[1] - turned[1]])
+        };
+        let held = match stage {
+            SitStage::Entering => aside(enter, time),
+            SitStage::Seated => aside(enter, enter.animation.duration()),
+            SitStage::Leaving => aside(exit, time),
+        };
+        if let Some(held) = held {
+            return held;
+        }
         let root = |clip: &Clip, at: f32| -> [f32; 2] {
             let track = self.root.as_deref().and_then(|name| {
                 clip.animation.tracks.iter().find(|t| t.bone.eq_ignore_ascii_case(name))
@@ -1106,6 +1186,17 @@ impl Animator {
     /// L'arme est dans la main : sortie, ou en train d'être dégainée ou rengainée.
     pub fn holding(&self) -> bool {
         self.out || self.action.is_some()
+    }
+
+    /// Où pend son arme, de cette tenue, quand elle n'est pas dans sa main.
+    pub fn sheathed<'a>(&self, moves: &'a Moves, stance: Stance) -> Option<&'a Sheath> {
+        let sheath = moves.sheath(stance)?;
+        let away = match self.action {
+            Some((Action::Equip, time)) => time < sheath.grips,
+            Some((Action::Unequip, time)) => time >= sheath.leaves,
+            _ => !self.out,
+        };
+        away.then_some(sheath)
     }
 
     /// Ce qu'il a en main tire : le corps le pointe sur la cible.
@@ -1768,6 +1859,66 @@ mod tests {
             }
             assert!(lifted > 8.0, "{kind:?} : bassin collé au siège ({lifted:.1})");
         }
+    }
+
+    /// Un supplicié est contre le montant de sa croix, bras à hauteur de la traverse.
+    #[test]
+    #[ignore = "lit les archives du jeu"]
+    fn installed_cross_holds_its_man_against_the_post() {
+        let vfs = VirtualFileSystem::mount(crate::vfs::installed_data()).unwrap();
+        let skeleton = nif::parse_skeleton(&vfs.read(crate::render::world::SKELETON_MESH).unwrap()).unwrap();
+        let sits = Sits::load(&vfs, &skeleton);
+        // `nv_crucifix.nif` : le montant est à 89 unités devant le repère, la traverse va de -71 à 71.
+        for stage in [SitStage::Entering, SitStage::Seated, SitStage::Leaving] {
+            let world = skeleton.to_world(&sits.pose(SeatKind::Cross, stage, 0.0, &skeleton).unwrap());
+            let [right, ahead] = sits.offset(SeatKind::Cross, stage, 0.0);
+            let at = |name: &str| {
+                let [x, y, z] = world[skeleton.find(name).unwrap()].translation;
+                [x + right, y + ahead, z]
+            };
+            let (hips, hands) = (at("Bip01 Pelvis"), [at("Bip01 L Hand"), at("Bip01 R Hand")]);
+            assert!(hips[0].abs() < 6.0 && (55.0..75.0).contains(&hips[1]), "{stage:?} : bassin en {hips:?}");
+            assert!(hands[0][0] * hands[1][0] < 0.0 && hands.iter().all(|h| h[0].abs() > 35.0 && h[2] > 200.0), "{stage:?} : {hands:?}");
+            // Il tourne le dos au montant.
+            assert!(at("Bip01 Head")[1] < hips[1]);
+        }
+        // Une chaise a sa piste de racine, et garde son calcul.
+        assert!(sits.offset(SeatKind::Forward, SitStage::Seated, 0.0)[1] > 40.0);
+    }
+
+    /// Rangé, un fusil pend en travers du dos, un pistolet à la hanche, le canon vers le bas, et une arme
+    /// lourde nulle part : on ne la montre que tenue.
+    #[test]
+    #[ignore = "lit les archives du jeu"]
+    fn installed_sheathed_weapons_hang_on_the_body() {
+        let vfs = VirtualFileSystem::mount(crate::vfs::installed_data()).unwrap();
+        let skeleton = nif::parse_skeleton(&vfs.read(crate::render::world::SKELETON_MESH).unwrap()).unwrap();
+        let moves = Moves::load(&vfs, &skeleton);
+        let world = skeleton.to_world(&moves.get(Build::Male, Group::Idle).unwrap().sample(&skeleton, 0.0));
+        let hung = |stance| {
+            let sheath = moves.sheath(stance)?;
+            let on = sheath.on(&world);
+            Some((on.translation, on.apply_normal([0.0, 1.0, 0.0])))
+        };
+        for stance in [Stance::Rifle, Stance::RifleAutomatic] {
+            let (at, barrel) = hung(stance).unwrap();
+            assert!(at[1] < -4.0 && at[2] > 90.0 && barrel[2] < -0.2, "{stance:?} : {at:?} {barrel:?}");
+        }
+        let (at, barrel) = hung(Stance::Pistol).unwrap();
+        assert!(at[0] > 8.0 && (55.0..80.0).contains(&at[2]) && barrel[2] < -0.3, "{at:?} {barrel:?}");
+        assert!(moves.sheath(Stance::Handle).is_none());
+
+        // Elle quitte la main au repère `Detach`, et y revient au repère `Attach`.
+        let mut animator = Animator::new(&moves, Build::Male, 0.0);
+        let mut held = |animator: &mut Animator, dt: f32| {
+            animator.step(&moves, Build::Male, walking(0.0, 0.0), dt);
+            animator.sheathed(&moves, Stance::Rifle).is_none()
+        };
+        assert!(!held(&mut animator, 0.01));
+        animator.arm(&moves, Stance::Rifle, true);
+        assert!(!held(&mut animator, 0.2) && held(&mut animator, 0.2) && held(&mut animator, 1.0));
+        animator.arm(&moves, Stance::Rifle, false);
+        assert!(held(&mut animator, 0.3) && !held(&mut animator, 0.3) && !held(&mut animator, 1.0));
     }
 
     /// Un coup à la jambe met un genou à terre, il n'enfonce personne dans le sol : pendant toute la

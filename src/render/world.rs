@@ -366,6 +366,9 @@ pub struct WorldConfig {
     pub load_terrain: bool,
     /// Inclure les références marquées « initialement désactivée » dans le plugin.
     pub include_disabled: bool,
+    /// Références que la ligne de commande montrera ou cachera. Le décor que rien ne commande est
+    /// fondu dans les lots fixes : sans cette liste, un `disable` n'y trouverait plus rien.
+    pub switched: Vec<u32>,
     /// Distance de bascule vers les niveaux de détail, en unités du jeu.
     pub lod_distance: f32,
     /// Rayon, en cellules autour du centre, sur lequel l'herbe est semée. 0 = pas d'herbe.
@@ -386,6 +389,7 @@ impl Default for WorldConfig {
             radius_cells: None,
             load_terrain: true,
             include_disabled: false,
+            switched: Vec::new(),
             lod_distance: DEFAULT_LOD_DISTANCE,
             grass_cells: DEFAULT_GRASS_CELLS,
         }
@@ -3315,6 +3319,7 @@ pub fn load_world(
         radius: config.radius_cells,
     };
     let mut contents = plugins.load_region(region).map_err(|e| format!("lecture des plugins impossible : {e}"))?;
+    Arc::make_mut(&mut contents.stage).add_movable(config.switched.iter().copied());
     println!(
         "[World] {} lu en {:.2?} : {} objets de base, {} références extérieures, \
          {} cellules de terrain dont {} en eau.",

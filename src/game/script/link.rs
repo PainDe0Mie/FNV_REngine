@@ -344,7 +344,7 @@ impl<'a> Linker<'a> {
             if name.eq_ignore_ascii_case("player") {
                 return Code::Form(self.player);
             }
-            if let Some(form) = self.esm.named(name, self.asker) {
+            if let Some(form) = self.form_called(name) {
                 return Code::Form(form);
             }
         }
@@ -373,6 +373,10 @@ impl<'a> Linker<'a> {
         }
     }
 
+    fn form_called(&self, name: &str) -> Option<u32> {
+        self.esm.named(name, self.asker).or_else(|| numbered(name))
+    }
+
     fn owner(&mut self, target: &str, scope: &Scope) -> Owner {
         if let Some(slot) = scope.slot(target) {
             return Owner::Local(slot);
@@ -380,7 +384,7 @@ impl<'a> Linker<'a> {
         if target.eq_ignore_ascii_case("player") {
             return Owner::Form(self.player);
         }
-        match self.esm.named(target, self.asker) {
+        match self.form_called(target) {
             Some(form) => Owner::Form(form),
             None => Owner::Nobody,
         }
@@ -453,6 +457,13 @@ impl Scope<'_> {
     }
 }
 
+/// `ref00162BD6` : la plupart des gens et des objets posés dans le monde n'ont pas de nom d'éditeur, et
+/// la console ne pouvait pas leur parler.
+pub fn numbered(name: &str) -> Option<u32> {
+    let (head, digits) = name.split_at_checked(3)?;
+    (head.eq_ignore_ascii_case("ref") && digits.len() == 8).then(|| u32::from_str_radix(digits, 16).ok())?
+}
+
 /// Le type déclaré d'une variable, pour la machine.
 pub fn kind_of(variables: &[Variable], slot: u16) -> VarKind {
     variables.get(slot as usize).map_or(VarKind::Integer, |v| v.kind)
@@ -483,6 +494,14 @@ mod tests {
             },
         );
         esm
+    }
+
+    #[test]
+    fn a_nameless_reference_answers_to_its_number() {
+        let esm = esm();
+        let linker = Linker::new(&esm);
+        let known = ["ref00162BD6", "REF0000002a", "GoodspringsDoor", "ref162BD6", "ref00162BDZ", "réf00162BD"].map(|name| linker.form_called(name));
+        assert_eq!(known, [Some(0x162BD6), Some(0x2A), Some(0x2000), None, None, None]);
     }
 
     fn link(source: &str) -> (Routine, Report) {

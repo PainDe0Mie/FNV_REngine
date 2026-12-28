@@ -109,6 +109,7 @@ mod orders;
 mod play;
 mod pockets;
 mod options;
+mod pace;
 mod pad;
 mod hires;
 mod crash;
@@ -558,6 +559,16 @@ fn parse_args(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<Opti
         Some(other) if other.to_lowercase().ends_with(".nif") => Command::Demo(Some(other.to_string())),
         Some(other) => return Err(format!("commande inconnue : {other}")),
     };
+
+    let orders = opts.commands.iter().map(String::as_str).chain(opts.travelling.iter().flat_map(travelling::Track::orders));
+    opts.world.switched = orders
+        .filter_map(|line| match game::console::parse(line) {
+            Ok(Cmd::Montrer(form, _)) => Some(form),
+            // `ref00162BD6.moveto …` : de même, ce qu'une ligne déplace.
+            Ok(Cmd::Script(code)) => game::script::numbered(code.split('.').next()?),
+            _ => None,
+        })
+        .collect();
 
     if opts.saves.load.is_some() && (opts.skip_intro || opts.screen.is_some() || opts.cellule.is_some()) {
         return Err("--load est incompatible avec --skip-intro, --menu et --cellule".into());
@@ -2529,13 +2540,7 @@ impl App {
     /// les commandes réclament.
     fn after_load(&mut self, event_loop: &ActiveEventLoop) {
         for line in std::mem::take(&mut self.opts.commands) {
-            let before = self.console.line_count();
-            self.run_command(&line, event_loop);
-            // Recopié sur la sortie standard : une capture n'a pas de console à l'écran, et c'est
-            // pourtant là que la commande dit ce qu'elle a fait.
-            for answer in self.console.lines_since(before) {
-                println!("[Console] {line} : {answer}");
-            }
+            self.run_aloud(&line, event_loop);
         }
         // Une capture par commande précède la première image de jeu.
         self.reminders.update(&self.scene.contents, self.scene.machine.quests(), 0.0);
@@ -2627,6 +2632,16 @@ impl App {
         }
     }
 
+    /// Exécute une ligne et recopie sa réponse sur la sortie standard : une capture n'a pas de console à
+    /// l'écran, et c'est pourtant là que la commande dit ce qu'elle a fait.
+    fn run_aloud(&mut self, line: &str, event_loop: &ActiveEventLoop) {
+        let before = self.console.line_count();
+        self.run_command(line, event_loop);
+        for answer in self.console.lines_since(before) {
+            println!("[Console] {line} : {answer}");
+        }
+    }
+
     /// Exécute une ligne de console.
     fn run_command(&mut self, line: &str, event_loop: &ActiveEventLoop) {
         let command = match game::console::parse(line) {
@@ -2682,6 +2697,12 @@ impl App {
             Cmd::Montrer(form, visible) => {
                 self.scene.machine.show(form, visible);
                 self.apply_script_effects();
+            }
+            Cmd::Aller(form, goal) => {
+                let sent = self.scene.cast_here().is_some_and(|cast| cast.direct(form, Some(goal)));
+                if !sent {
+                    self.console.print(format!("{form:08X} n'est pas un habitant d'ici."));
+                }
             }
             Cmd::Inconscient(form) => {
                 let on = !self.scene.machine.is_unconscious(form);
@@ -3652,6 +3673,11 @@ impl App {
             return;
         }
         self.house(form, &at);
+        if self.scene.contents.bases.get(&form).is_some_and(|base| self.scene.contents.lights.contains_key(base))
+            && let Some(renderer) = self.renderer.as_mut()
+        {
+            renderer.set_lights(self.scene.lights_of(self.scene.here));
+        }
         if let Some(renderer) = self.renderer.as_mut()
             && let Some(cast) = self.scene.cast_of(at.place)
         {
@@ -4169,9 +4195,9 @@ impl App {
     }
 
     /// Ce que demande la ligne de commande : une image, une suite d'images ou un plan.
-    fn expose(&mut self, path: &std::path::Path) {
+    fn expose(&mut self, path: &std::path::Path, event_loop: &ActiveEventLoop) {
         if let Some(track) = self.opts.travelling.clone() {
-            self.shoot(&track, path);
+            self.shoot(&track, path, event_loop);
         } else if let Some((count, turn, walk)) = self.opts.film {
             self.film(path, count, turn, walk);
         } else if let Some(renderer) = self.renderer.as_mut() {
@@ -4451,7 +4477,7 @@ impl App {
                 self.tick_vigor(0.0);
                 self.tick_reflectron(0.0);
                 self.refresh_interface();
-                self.expose(&path);
+                self.expose(&path, event_loop);
                 event_loop.exit();
                 return;
             }
@@ -5069,7 +5095,7 @@ impl ApplicationHandler for App {
                     self.scene.sync_cast(renderer, self.dialogue.as_ref());
                     advance_animation(renderer, self.scene.cast_with_scenery(self.scene.here), hour, self.opts.advance);
                 }
-                self.expose(&path);
+                self.expose(&path, event_loop);
             }
             if let Some(frames) = self.opts.bench {
                 self.time_game(frames);
@@ -5569,6 +5595,7 @@ fn main() {
         }
     };
     crash::watch(opts.headless());
+    pace::keep_full_speed();
 
     // `find` et `blocks` n'ont besoin ni de fenêtre ni de GPU : on les traite avant tout le reste.
     match &opts.command {

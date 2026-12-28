@@ -57,6 +57,8 @@ pub enum Cmd {
     Troc(u32),
     /// `inconscient <numéro>` : lui fait perdre conscience, ou la lui rend.
     Inconscient(u32),
+    /// Envoyer quelqu'un à pied à un endroit du lieu où il se trouve.
+    Aller(u32, [f32; 3]),
     /// `assommer <numéro>` : le met à terre quelques secondes.
     Assommer(u32),
     /// `enable <numéro>` et `disable <numéro>` : faire venir ou disparaître une référence, comme
@@ -276,6 +278,12 @@ pub fn parse(line: &str) -> Result<Cmd, String> {
             number(1, "la coordonnée Y")?,
             number(2, "l'altitude Z")?,
         ])),
+
+        "aller" | "goto" => {
+            let form = args.first().and_then(|raw| u32::from_str_radix(raw.trim_start_matches("0x"), 16).ok());
+            let form = form.ok_or("aller <numéro hexadécimal d'un habitant> <x> <y> <z>.")?;
+            Ok(Cmd::Aller(form, [number(1, "la coordonnée X")?, number(2, "la coordonnée Y")?, number(3, "l'altitude Z")?]))
+        }
 
         "devant" | "moveto" | "portrait" | "tuer" | "kill" | "troc" | "inconscient" | "assommer" | "enable" | "disable" => {
             let raw = args.first().ok_or("devant, portrait, tuer, enable ou disable <numéro hexadécimal d'une référence>.")?;
@@ -723,6 +731,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("portrait <numéro> [distance] [angle]", "face au visage de quelqu'un de proche"),
     ("tuer <numéro>", "tuer un habitant"),
     ("demembrer <numéro> <membre> [eclate]", "lui arracher un membre : 1 la tête, 3 et 5 les bras, 7 et 10 les jambes"),
+    ("aller <numéro> <x> <y> <z>", "envoyer quelqu'un à pied quelque part"),
     ("troc <numéro>", "commercer avec un marchand"),
     ("enable | disable <numéro>", "faire venir ou disparaître une référence"),
     ("karma <n>", "gagner ou perdre du karma"),
@@ -767,7 +776,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("vent <0-8>", "force du vent, en multiple de celle de la météo (0 fige les plantes)"),
     ("culling [on|off]", "élimination hors champ"),
     ("additem <objet> [n]", "mettre n objets dans le sac (nom d'éditeur ou FormID)"),
-    ("script <ligne>", "exécuter une ligne de script du jeu, comme dans sa console"),
+    ("script <ligne>", "exécuter une ligne de script du jeu ; ref00162BD6 y désigne quelqu'un sans nom"),
     ("equipitem [objet]", "prendre une arme du sac en main ou enfiler une tenue ; seul, ranger l'arme"),
     ("tirer", "un coup de détente, comme un clic gauche"),
     ("viser", "porter l'arme à l'œil ou la baisser, comme le clic droit ; au corps à corps, lever la garde"),
@@ -1192,6 +1201,8 @@ mod tests {
     fn additem_accepts_the_player_prefix_and_a_count() {
         assert_eq!(parse("player.placeatme Mine 2 300"), Ok(Cmd::Appeler("Mine".into(), 2, 300.0)));
         assert!(parse("placeatme").is_err());
+        assert_eq!(parse("aller 000E288C 1 2.5 -3"), Ok(Cmd::Aller(0xE288C, [1.0, 2.5, -3.0])));
+        assert!(parse("aller 000E288C 1 2").is_err());
         assert_eq!(parse("player.additem f 100"), Ok(Cmd::AjouterObjet("f".into(), 100)));
         assert_eq!(parse("additem Stimpak"), Ok(Cmd::AjouterObjet("Stimpak".into(), 1)));
         assert_eq!(parse("additem Stimpak -2"), Ok(Cmd::AjouterObjet("Stimpak".into(), -2)));

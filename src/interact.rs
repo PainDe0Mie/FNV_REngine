@@ -9,6 +9,7 @@
 //! « Ouvrir » devient « Fermer » devant une porte ouverte, « Crocheter » devant une serrure,
 //! « Voler » devant le bien d'autrui.
 
+use crate::render::camera::SceneLight;
 use std::collections::HashMap;
 
 use winit::keyboard::KeyCode;
@@ -199,9 +200,12 @@ impl crate::Scene {
     }
 
     /// Les lumières allumées d'un lieu.
-    pub(crate) fn lights_of(&self, place: u32) -> Vec<crate::render::camera::SceneLight> {
+    pub(crate) fn lights_of(&self, place: u32) -> Vec<SceneLight> {
         let lights = self.interiors.get(&place).map_or(&self.lights, |mounted| &mounted.lights);
-        lights.iter().filter(|light| self.machine.is_present(light.form)).copied().collect()
+        let moved = self.machine.posts();
+        let here = lights.iter().filter(|light| self.machine.is_present(light.form));
+        // Un script déplace une lampe comme le reste : elle éclaire de là où il l'a mise.
+        here.map(|light| moved.get(&light.form).map_or(*light, |at| SceneLight { position: at.position, ..*light })).collect()
     }
 
     /// Joue une séquence là où se trouve la référence. Ailleurs que sous les yeux du joueur, elle

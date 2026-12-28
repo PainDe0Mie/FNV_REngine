@@ -4,9 +4,12 @@
 //! côté : elle reste droite, et c'est la table qui se tourne devant elle, d'autant que la caméra du
 //! fichier était tournée au-dessus de la table. Tout se passe loin sous la cellule, comme le Reflectron.
 
+use std::sync::Arc;
+
 use crate::formats::nif::NifTransform;
-use crate::render::Renderer;
 use crate::render::machine::Machine;
+use crate::render::shaders::ModelVertex;
+use crate::render::{CastPart, Renderer, shaders};
 use crate::vfs::VirtualFileSystem;
 
 /// À quelle profondeur sous le joueur : hors de vue du décor.
@@ -84,17 +87,106 @@ pub(crate) fn load(vfs: &VirtualFileSystem, path: &str) -> Option<Machine> {
     Some(machine)
 }
 
+/// Hauteur de l'image de la salle : floue, elle n'a pas besoin de plus.
+const ROOM_SIZE: u32 = 270;
+
+/// Le flou de la salle, en pixels de cette image.
+const ROOM_BLUR: f32 = 5.0;
+
+/// Le panneau qui porte la salle, plus loin que tout ce qu'une table montre.
+const ROOM_AT: f32 = 2.0 * REACH;
+
+/// La salle où l'on jouait, floue, derrière la table : comme dans le jeu, on ne quitte pas le casino.
+struct Room {
+    picture: Arc<wgpu::BindGroup>,
+    /// L'emplacement du panneau, et la scène où il est réservé.
+    slot: Option<(usize, u64)>,
+    /// Le champ et la forme de l'écran que le panneau remplit.
+    framed: [f32; 2],
+}
+
+impl Room {
+    fn take(renderer: &mut Renderer) -> Option<Self> {
+        renderer.set_interface(&crate::render::ui::DrawList::default());
+        let aspect = renderer.size.width as f32 / renderer.size.height.max(1) as f32;
+        let (width, height) = (((ROOM_SIZE as f32 * aspect) as u32).max(1), ROOM_SIZE);
+        let sharp = renderer
+            .render_to_image(width, height)
+            .inspect_err(|e| eprintln!("[Casino] Salle indisponible derrière la table : {e}"))
+            .ok()?;
+        let soft = image::imageops::blur(&image::RgbaImage::from_raw(width, height, sharp)?, ROOM_BLUR);
+        let picture = renderer.picture("Salle derrière la table", width, height, &soft);
+        Some(Self { picture, slot: None, framed: [0.0; 2] })
+    }
+
+    /// Remplit l'écran derrière la table, pour un regard posé en `eye` vers −Y.
+    fn show(&mut self, renderer: &mut Renderer, eye: Vec3, field: f32) {
+        let framed = [field, renderer.size.width as f32 / renderer.size.height.max(1) as f32];
+        let epoch = renderer.scene_epoch();
+        let slot = match self.slot {
+            Some((slot, installed)) if installed == epoch => {
+                if self.framed == framed {
+                    return;
+                }
+                slot
+            }
+            _ => renderer.add_cast_slots(1),
+        };
+        self.slot = Some((slot, renderer.scene_epoch()));
+        self.framed = framed;
+        let instance = shaders::create_instance_raw(eye, [0.0; 3], 1.0, 0.0, shaders::MATERIAL_UNLIT);
+        renderer.fill_cast_slot(
+            slot,
+            Some(CastPart {
+                vertices: &panel(framed),
+                indices: &[0, 1, 2, 0, 2, 3],
+                texture: self.picture.clone(),
+                two_sided: true,
+                instance,
+                sphere: (eye, 2.0 * ROOM_AT),
+                visible_to: f32::INFINITY,
+                fade_band: 1.0,
+            }),
+        );
+    }
+
+    fn hide(&self, renderer: &mut Renderer) {
+        if let Some((slot, installed)) = self.slot
+            && installed == renderer.scene_epoch()
+        {
+            renderer.fill_cast_slot(slot, None);
+        }
+    }
+}
+
+/// Les coins du panneau autour de l'œil, qui regarde vers −Y : sa droite est −X. Un bord déborde de
+/// l'écran, que le lissage du mouvement ne découvre pas le vide.
+fn panel([field, aspect]: [f32; 2]) -> [ModelVertex; 4] {
+    const MARGIN: f32 = 1.02;
+    let tall = (field / 2.0).to_radians().tan() * ROOM_AT * MARGIN;
+    [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]].map(|[right, up]: [f32; 2]| ModelVertex {
+        position: [-right * tall * aspect, -ROOM_AT, up * tall],
+        normal: [0.0, 1.0, 0.0],
+        uv: [0.5 + right * 0.5, 0.5 - up * 0.5],
+        // L'image est déjà passée par le rendu : elle y repasse, et la table doit rester devant.
+        color: [190, 190, 190, 255],
+    })
+}
+
 pub(crate) struct Stage {
     eye: Vec3,
+    room: Option<Room>,
     root: NifTransform,
     /// Le regard d'avant : position, lacet, tangage, champ.
     saved: (Vec3, f32, f32, f32),
 }
 
 impl Stage {
-    pub fn new(renderer: &Renderer, feet: Vec3) -> Self {
+    pub fn new(renderer: &mut Renderer, feet: Vec3) -> Self {
+        let room = Room::take(renderer);
         let camera = renderer.camera();
         Self {
+            room,
             eye: [feet[0], feet[1], feet[2] - DEPTH],
             root: NifTransform::identity(),
             saved: (camera.position, camera.yaw.to_degrees(), camera.pitch.to_degrees(), camera.fovy.to_degrees()),
@@ -105,6 +197,9 @@ impl Stage {
     pub fn look(&mut self, renderer: &mut Renderer, lens: &Lens) {
         renderer.set_field_of_view(lens.field(renderer.size.width as f32 / renderer.size.height.max(1) as f32));
         renderer.set_camera_pose(self.eye, -90.0, 0.0);
+        if let Some(room) = &mut self.room {
+            room.show(renderer, self.eye, lens.field(renderer.size.width as f32 / renderer.size.height.max(1) as f32));
+        }
         let camera = renderer.camera();
         let forward = camera.forward();
         let (right, up) = camera.screen_axes();
@@ -140,6 +235,9 @@ impl Stage {
     }
 
     pub fn leave(&self, renderer: &mut Renderer) {
+        if let Some(room) = &self.room {
+            room.hide(renderer);
+        }
         let (position, yaw, pitch, field) = self.saved;
         renderer.set_field_of_view(field);
         renderer.set_camera_pose(position, yaw, pitch);
@@ -165,4 +263,18 @@ pub(crate) fn posed(machine: &Machine, sequence: &str, time: f32) -> Vec<NifTran
         None => eprintln!("[Casino] Séquence absente : {sequence}."),
     }
     pose
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_room_fills_the_screen_and_stays_upright() {
+        let [low_left, _, high_right, _] = panel([60.0, 16.0 / 9.0]);
+        let edge = 30f32.to_radians().tan() * ROOM_AT;
+        assert!(high_right.position[2] > edge && high_right.position[0] < -edge * 16.0 / 9.0);
+        assert_eq!((low_left.uv, high_right.uv), ([0.0, 1.0], [1.0, 0.0]));
+        assert!(low_left.position[1] < -REACH, "rien de la table ne passe derrière");
+    }
 }

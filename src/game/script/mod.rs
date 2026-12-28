@@ -28,6 +28,7 @@
 mod exec;
 mod func;
 mod link;
+pub use link::numbered;
 mod parse;
 
 // Seulement ce que le jeu consomme aujourd'hui : les états de quête et du joueur sont là parce que

@@ -10,10 +10,21 @@
 //! 1.4  26300 -33700 7750  125  15  50
 //! ```
 //!
+//! Une ligne qui commence par `!` donne un ordre de console à l'heure dite : une carte tirée, un geste
+//! repris, quelqu'un qui arrive. Avant zéro, il tombe pendant la mise en place :
+//!
+//! ```text
+//! ! -0.5  script TommyToriniREF.playidle SpecialIdleSinging
+//! ! 0.2   touche f
+//! ```
+//!
+//! À une table de casino, le trajet ne donne que la durée et le champ : la table a sa propre caméra.
+//!
 //! Entre deux points, position et angles suivent une courbe qui garde sa vitesse au passage : une
 //! suite de segments droits se verrait comme autant d'à-coups. L'heure, elle, fait les accélérés.
 use crate::{App, command_result};
 use std::path::Path;
+use winit::event_loop::ActiveEventLoop;
 
 /// Le cinéma en compte 24, la vidéo de 2010 que ces plans imitent, 30.
 const RATE: f32 = 30.0;
@@ -33,7 +44,11 @@ struct Point {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Track(Vec<Point>);
+pub(crate) struct Track {
+    points: Vec<Point>,
+    /// Les ordres et leur seconde, dans l'ordre où les donner.
+    cues: Vec<(f32, String)>,
+}
 
 /// Ce que la caméra fait à un instant donné.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -53,8 +68,16 @@ impl Track {
 
     fn parse(text: &str) -> Result<Self, String> {
         let mut points: Vec<Point> = Vec::new();
+        let mut cues: Vec<(f32, String)> = Vec::new();
         for (rank, line) in text.lines().enumerate() {
-            let line = line.trim_start_matches('\u{feff}').split('#').next().unwrap_or_default();
+            let line = line.trim_start_matches('\u{feff}').split('#').next().unwrap_or_default().trim();
+            if let Some(cue) = line.strip_prefix('!') {
+                let (at, order) = cue.trim().split_once(char::is_whitespace).unwrap_or_default();
+                let at = at.parse::<f32>().ok().filter(|v| v.is_finite())
+                    .ok_or_else(|| format!("trajet, ligne {} : ! secondes ordre", rank + 1))?;
+                cues.push((at, order.trim().to_string()));
+                continue;
+            }
             let numbers = line.split_whitespace().map(|word| word.parse::<f32>().ok().filter(|v| v.is_finite()))
                 .collect::<Option<Vec<_>>>().ok_or_else(|| format!("trajet, ligne {} : nombre attendu", rank + 1))?;
             if numbers.is_empty() {
@@ -79,17 +102,25 @@ impl Track {
         }
         match points.is_empty() {
             true => Err("trajet sans aucun point".into()),
-            false => Ok(Self(points)),
+            false => {
+                cues.sort_by(|a, b| a.0.total_cmp(&b.0));
+                Ok(Self { points, cues })
+            }
         }
     }
 
     /// Les images à enregistrer. Un point seul en vaut une.
     fn images(&self) -> usize {
-        ((self.0[self.0.len() - 1].at - self.0[0].at) * RATE).round() as usize + 1
+        ((self.points[self.points.len() - 1].at - self.points[0].at) * RATE).round() as usize + 1
+    }
+
+    /// Les ordres de console du trajet.
+    pub(crate) fn orders(&self) -> impl Iterator<Item = &str> {
+        self.cues.iter().map(|(_, order)| order.as_str())
     }
 
     pub(crate) fn start(&self) -> ([f32; 3], (f32, f32)) {
-        let pose = self.pose(self.0[0].at);
+        let pose = self.pose(self.points[0].at);
         (pose.position, (pose.yaw, pose.pitch))
     }
 
@@ -102,7 +133,7 @@ impl Track {
     /// Un nombre du trajet. Un champ ou une heure donnés à quelques points seulement se suivent
     /// d'un de ces points à l'autre, comme si les autres lignes n'existaient pas.
     fn value(&self, field: usize, at: f32) -> Option<f32> {
-        let known: Vec<(f32, f32)> = self.0.iter().filter_map(|p| Some((p.at, p.values[field]?))).collect();
+        let known: Vec<(f32, f32)> = self.points.iter().filter_map(|p| Some((p.at, p.values[field]?))).collect();
         let next = known.partition_point(|&(t, _)| t <= at);
         let (Some(&(t0, v0)), Some(&(t1, v1))) = (next.checked_sub(1).and_then(|i| known.get(i)), known.get(next)) else {
             return known.get(next).or(known.last()).map(|&(_, v)| v);
@@ -125,12 +156,17 @@ impl Track {
 
 impl App {
     /// Tourne le plan : `nom_0000.png` et suivantes, à 30 par seconde de jeu.
-    pub(crate) fn shoot(&mut self, track: &Track, path: &Path) {
+    pub(crate) fn shoot(&mut self, track: &Track, path: &Path, event_loop: &ActiveEventLoop) {
         let stem = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
         let (width, height) = self.opts.size;
         let count = track.images();
+        let mut cues = track.cues.iter().peekable();
         for step in 0..SETTLE + count {
             let number = step.saturating_sub(SETTLE);
+            let now = track.points[0].at + (step as f32 - SETTLE as f32) / RATE;
+            while let Some((_, order)) = cues.next_if(|cue| cue.0 <= now) {
+                self.run_aloud(order, event_loop);
+            }
             self.frame(1.0 / RATE);
             self.refresh_interface();
             // À l'écran, une conversation reste visible malgré `tm`, sans quoi on n'en sortirait plus. Un
@@ -139,7 +175,7 @@ impl App {
                 self.interface.clear();
                 renderer.set_interface(&self.interface);
             }
-            let pose = track.pose(track.0[0].at + number as f32 / RATE);
+            let pose = track.pose(track.points[0].at + number as f32 / RATE);
             if let Some(hour) = pose.hour {
                 self.scene.sky.set_hour(hour.rem_euclid(24.0));
             }
@@ -150,7 +186,9 @@ impl App {
             if let Some(field) = pose.field {
                 renderer.set_field_of_view(field);
             }
-            renderer.set_camera_pose(pose.position, pose.yaw, pose.pitch);
+            if self.gambling.is_none() {
+                renderer.set_camera_pose(pose.position, pose.yaw, pose.pitch);
+            }
             let pixels = command_result(renderer.render_to_reel(width, height));
             if step >= SETTLE {
                 let image = image::RgbaImage::from_raw(width, height, pixels).expect("dimensions de capture");
@@ -176,6 +214,14 @@ mod tests {
         assert!((speed(0.99, 1.0) - speed(1.0, 1.01)).abs() < 8.0, "{} puis {}", speed(0.99, 1.0), speed(1.0, 1.01));
         assert_eq!(track.pose(9.0).position, [100.0, 400.0, 10.0], "au-delà du dernier point, il attend");
         assert_eq!((track.pose(1.0).field, track.pose(1.0).hour), (None, None));
+    }
+
+    #[test]
+    fn orders_wait_for_their_second_and_leave_the_path_alone() {
+        let track = Track::parse("0 0 0 0 0 0\n! 0.5 touche f # une carte\n! -1 script A.playidle B\n1 9 0 0 0 0").unwrap();
+        assert_eq!(track.cues, [(-1.0, "script A.playidle B".to_string()), (0.5, "touche f".to_string())]);
+        assert_eq!((track.images(), track.pose(1.0).position[0]), (31, 9.0));
+        assert!(Track::parse("0 0 0 0 0 0\n! demain touche f").unwrap_err().contains("ligne 2"));
     }
 
     #[test]

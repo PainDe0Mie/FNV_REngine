@@ -140,6 +140,8 @@ pub enum Cmd {
     /// Aperçu du taux de perfusion, sans modifier la santé.
     Sang(Option<u8>),
     Models(Option<u8>),
+    /// `memoire` : ce qui occupe la mémoire de la carte, du plus lourd au plus léger.
+    Memoire,
     /// Taille des textures, de 0 (512) à 3 (4K).
     Textures(Option<u32>),
     /// Finesse des ombres portées, en texels par cascade. `0` les éteint.
@@ -568,6 +570,7 @@ pub fn parse(line: &str) -> Result<Cmd, String> {
             },
             _ => Err("Utilisez modeles, ou modeles 0, 1, 2 ou 3.".into()),
         },
+        "memoire" | "mémoire" => Ok(Cmd::Memoire),
         "textures" => match args.as_slice() {
             [] => Ok(Cmd::Textures(None)),
             [s] => match s.parse() {
@@ -754,6 +757,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("reflets on|off", "reflets des métaux et des vitres, reflets du décor sur l’eau"),
     ("matieres on|off", "réponse de chaque matière à la lumière : rugosité, métal, translucidité"),
     ("modeles [0|1|2|3]", "finesse des modèles, tout de suite (origine, moyenne, élevée, ultra)"),
+    ("memoire", "ce qui occupe la mémoire de la carte graphique"),
     ("textures [0..3]", "taille des textures (512, 1K, 2K, 4K)"),
     ("teinte on|off", "teinte d'origine du jeu, dehors et dans les pièces"),
     ("herbe 0|1|2", "celle du jeu, fournie, dense"),

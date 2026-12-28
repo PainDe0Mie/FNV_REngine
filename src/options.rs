@@ -277,6 +277,7 @@ impl App {
             (self.avatar_built, self.viewmodel_built) = (None, None);
         }
         let Some(renderer) = self.renderer.as_mut() else { return };
+        renderer.hold_memory();
         let contents = self.scene.contents.clone();
         while let Some(location) = renderer.stale_models(level) {
             let mut cast = match location {

@@ -2942,6 +2942,12 @@ impl App {
                     self.console.print(format!("Images du fond de plus de 1K, {:.1} Mio.", mib(large)));
                 }
             }
+            Cmd::Memoire => {
+                let lines = self.renderer.as_ref().map_or_else(Vec::new, |r| r.memory_report(18));
+                for line in lines {
+                    self.console.print(line);
+                }
+            }
             Cmd::Teinte(enabled) => {
                 let display = &mut self.menu.options.display.current;
                 display.tint = enabled;
@@ -3559,6 +3565,9 @@ impl App {
         const STEP: f32 = 1.0 / 30.0;
         for _ in 0..(seconds / STEP).round() as usize {
             self.frame(STEP);
+            if let Some(renderer) = &self.renderer {
+                renderer.settle();
+            }
         }
     }
 

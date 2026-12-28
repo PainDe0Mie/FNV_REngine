@@ -92,11 +92,23 @@ struct Past {
     time: f32,
 }
 
+/// Images sans bouger au bout desquelles un corps rend ses anciens sommets. Il les reprend à son
+/// premier mouvement.
+const IDLE: u64 = 128;
+
 /// Les sommets d'un lot à l'image d'avant.
 struct Shape {
     before: wgpu::Buffer,
     model: Model,
     frame: u64,
+}
+
+/// Rend les sommets d'avant de ce qui ne bouge plus : un corps couché, ou resté dans un lieu qu'on a
+/// quitté. Sept lieux visités en gardaient 230 Mio, qui ne servaient plus à rien.
+fn shed(shapes: &mut HashMap<usize, Shape>, frame: u64) {
+    if frame.is_multiple_of(IDLE) {
+        shapes.retain(|_, shape| shape.frame + IDLE > frame);
+    }
 }
 
 struct Draw {
@@ -461,6 +473,7 @@ impl Renderer {
     /// L'image est soumise : elle devient le passé de la suivante.
     pub(super) fn end_phase(&mut self) {
         self.temporal.frame += 1;
+        shed(&mut self.temporal.shapes, self.temporal.frame);
         self.temporal.bodies.clear();
         self.temporal.past = self.temporal.enabled.then(|| Past {
             around: self.camera.around(),
@@ -623,6 +636,20 @@ impl Renderer {
 mod tests {
     use super::*;
     use crate::render::camera::FrameUniform;
+
+    #[test]
+    fn a_body_that_stops_moving_gives_its_old_vertices_back() {
+        let Some(gpu) = crate::render::Gpu::take() else { return };
+        let shape = |frame| Shape { before: gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: None, size: 64, usage: wgpu::BufferUsages::VERTEX, mapped_at_creation: false,
+        }), model: [[0.0; 4]; 4], frame };
+        let mut shapes = HashMap::from([(0, shape(3 * IDLE)), (1, shape(3 * IDLE - 9)), (2, shape(1))]);
+        shed(&mut shapes, 3 * IDLE + 1);
+        assert_eq!(shapes.len(), 3, "un tri de temps en temps suffit");
+        shed(&mut shapes, 3 * IDLE);
+        assert_eq!(shapes.len(), 2);
+        assert!(!shapes.contains_key(&2));
+    }
 
     #[test]
     fn only_a_still_with_history_can_skip_intermediate_output() {

@@ -1856,9 +1856,12 @@ pub struct Renderer {
     /// Bascule de comparaison à chaud, sans rechargement des matériaux.
     /// Voit-on à travers les vitres ? Sinon elles gardent ce que le jeu y a peint.
     see_through: bool,
-    /// La période de l'écran, que la synchronisation verticale impose.
     /// La mémoire de la carte graphique, en octets.
     pub video_memory: u64,
+    /// Ce que le joueur accorde aux textures, tant que le reste de la carte le permet.
+    texture_share: u64,
+    /// Dernier relevé de la mémoire, et combien de suite ont trouvé le décor trop grand.
+    weighed: Option<(std::time::Instant, u32)>,
     /// L'étalonnage du lieu s'applique-t-il ? Voir [`Atmosphere::look`].
     tinted: bool,
     /// Les animations améliorées : voir [`crate::game::poise`].
@@ -2061,6 +2064,19 @@ async fn open_adapter(
         }
     }
     panic!("initialisation du périphérique GPU impossible sur {} ({:?}) : {error}", info.name, info.backend)
+}
+
+/// Entre deux relevés de la mémoire vidéo, et combien de suite doivent trouver le décor trop grand.
+const WEIGHING: std::time::Duration = std::time::Duration::from_millis(250);
+const CONVINCED: u32 = 8;
+
+/// Ce que les textures peuvent occuper, d'après ce que le reste du jeu occupe déjà.
+///
+/// Un quart de la carte reste libre : pour le bureau et les autres programmes, et pour les blocs du
+/// pilote, qui réservent jusqu'à un cinquième de plus que ce qu'on y range (2 432 Mio pour 2 026).
+fn texture_room(card: u64, used: u64, textures: u64, share: u64) -> u64 {
+    let others = used.saturating_sub(textures);
+    (card / 4 * 3).saturating_sub(others).min(share).max(card / 16)
 }
 
 /// La mémoire propre de la carte. wgpu ne la donne pas : on la lit dans Vulkan, l'API retenue presque
@@ -2459,6 +2475,8 @@ impl Renderer {
             wind_scale: 1.0,
             see_through: false,
             video_memory: video_memory(&adapter),
+            texture_share: u64::MAX,
+            weighed: None,
             tinted: false,
             lively: true,
             tuning: Default::default(),
@@ -2840,6 +2858,69 @@ impl Renderer {
         uniform
     }
 
+    /// Fait partir les écritures d'un pas simulé sans image. Chacune garde une copie jusqu'à l'envoi
+    /// suivant : une minute d'attente dans un casino en retenait deux gigaoctets.
+    pub(crate) fn settle(&self) {
+        let sent = self.queue.submit([]);
+        let _ = self.device.poll(wgpu::PollType::Wait { submission_index: Some(sent), timeout: None });
+    }
+
+    /// Garde de la place libre sur la carte graphique. À appeler à chaque image.
+    ///
+    /// Un lieu visité reste monté : ses modèles, ses habitants et ses images s'ajoutent à ceux du
+    /// monde. Au bout de quelques minutes la carte était pleine, et le jeu s'arrêtait. Les textures
+    /// cèdent donc ce que le reste prend, et le décor entier se relit plus petit s'il déborde.
+    pub(crate) fn hold_memory(&mut self) {
+        use std::time::Instant;
+        let (at, crowded) = self.weighed.unwrap_or((Instant::now(), 0));
+        if self.weighed.is_some() && at.elapsed() < WEIGHING {
+            return;
+        }
+        let counters = self.device.get_internal_counters().hal;
+        let used = [&counters.buffer_memory, &counters.texture_memory, &counters.acceleration_structure_memory]
+            .iter().map(|c| c.read().max(0) as u64).sum();
+        let (scenery, close, before) = self.textures.cache_bytes();
+        for (kept, bytes) in crate::crash::CARD.iter().zip([used, scenery + close, self.video_memory]) {
+            kept.store(bytes >> 20, std::sync::atomic::Ordering::Relaxed);
+        }
+        self.textures.memory = texture_room(self.video_memory, used, scenery + close, self.texture_share);
+        if self.textures.memory + (64 << 20) < before {
+            self.textures.near.groups_changed();
+        }
+        // Un chargement envoie tout deux fois : attendre qu'il soit passé avant de le croire.
+        let busy = self.quality.textures.is_some() || scenery <= self.textures.memory;
+        let crowded = if busy { 0 } else { crowded + 1 };
+        self.weighed = Some((Instant::now(), crowded));
+        if crowded >= CONVINCED && self.textures.shrink() {
+            println!("[Textures] Décor de {} Mio pour {} Mio de place : relu deux fois plus petit.", scenery >> 20, self.textures.memory >> 20);
+            self.weighed = Some((Instant::now(), 0));
+        }
+    }
+
+    /// Ce que nos images et nos tampons occupent, regroupés par nom. Ne compte ni le pilote
+    /// ni les autres programmes.
+    pub(crate) fn memory_report(&self, lines: usize) -> Vec<String> {
+        let Some(report) = self.device.generate_allocator_report() else {
+            return vec!["Le pilote ne détaille pas sa mémoire.".into()];
+        };
+        let mib = |bytes: u64| bytes as f64 / (1 << 20) as f64;
+        let mut groups: HashMap<&str, (u64, usize)> = HashMap::new();
+        for a in &report.allocations {
+            // « textures\a.dds » et ses milliers de sœurs ne font qu'une ligne.
+            let name = if a.name.contains(".dds") { "textures (.dds)" } else { a.name.as_str() };
+            let group = groups.entry(name).or_default();
+            (group.0, group.1) = (group.0 + a.size, group.1 + 1);
+        }
+        let mut groups: Vec<_> = groups.into_iter().collect();
+        groups.sort_by(|a, b| b.1.0.cmp(&a.1.0).then(a.0.cmp(b.0)));
+        let mut said = vec![format!(
+            "Mémoire (Mio) : {:.0} utilisés, {:.0} réservés en {} blocs.",
+            mib(report.total_allocated_bytes), mib(report.total_reserved_bytes), report.blocks.len(),
+        )];
+        said.extend(groups.iter().take(lines).map(|(name, (bytes, count))| format!("  {:>8.1}  × {count:<6} {name}", mib(*bytes))));
+        said
+    }
+
     /// Conserver le repli de wgpu si le pilote impose sa cadence. Un changement
     /// de présentation ne demande pas de recréer les cibles de la scène.
     pub fn set_display(&mut self, display: Display) {
@@ -2859,10 +2940,12 @@ impl Renderer {
         self.embossed = display.relief;
         self.textures.next_side = display.texture_side();
         // Le reste va aux modèles, aux ombres, aux images intermédiaires et aux autres programmes.
-        self.textures.memory = match display.texture_memory {
+        self.texture_share = match display.texture_memory {
             0 => self.video_memory / 2,
             mib => u64::from(mib) << 20,
         };
+        self.textures.memory = self.texture_share;
+        self.weighed = None;
         let mode = if display.vsync { wgpu::PresentMode::AutoVsync } else { wgpu::PresentMode::AutoNoVsync };
         if self.config.present_mode != mode {
             self.config.present_mode = mode;

@@ -312,6 +312,8 @@ pub struct TextureManager {
     worn: HashMap<(String, Option<u8>), wgpu::TextureView>,
     /// Les fichiers ont changé : un pack vient d'arriver.
     outdated: bool,
+    /// Le côté que la prochaine relecture ne dépassera pas. Voir [`Self::shrink`].
+    ceiling: Option<u32>,
     /// Une tenue entière a quitté le cache sans imposer de relecture du décor.
     pub(super) repaint_pending: bool,
     pub(super) near: stream::Loader,
@@ -428,6 +430,7 @@ impl TextureManager {
             whole: HashMap::new(),
             worn: HashMap::new(),
             outdated: false,
+            ceiling: None,
             repaint_pending: false,
             near: stream::Loader::default(),
             fills: Default::default(),
@@ -446,6 +449,20 @@ impl TextureManager {
         self.outdated
             || self.side != self.next_side
                 && (self.reload_base() != self.base || distant(self.side) != distant(self.next_side))
+    }
+
+    /// Demande de relire le décor deux fois plus petit, quand il déborde de sa place. Rend `false`
+    /// s'il tient, ou s'il est déjà au plus petit.
+    ///
+    /// Le côté de départ se choisit sur le quartier chargé, mais chaque pièce visitée ajoute ses
+    /// images et rien ne les rend : la carte finissait pleine après quelques lieux. Ce qui entoure
+    /// le joueur retrouve sa finesse aussitôt, voir [`stream`].
+    pub(super) fn shrink(&mut self) -> bool {
+        if self.stale() || self.base <= SMALLEST || self.cache_bytes().0 <= self.memory {
+            return false;
+        }
+        (self.outdated, self.ceiling) = (true, Some(self.base / 2));
+        true
     }
 
     // Une relecture vide les sources puis les rapporte peu à peu. Si le joueur
@@ -501,7 +518,7 @@ impl TextureManager {
     /// ce qui s'y ajoute d'ici là a déjà la nouvelle qualité.
     pub(super) fn restart(&mut self) -> Vec<(String, Arc<wgpu::BindGroup>)> {
         self.previous_count = self.scene_count();
-        let base = self.reload_base();
+        let base = self.reload_base().min(self.ceiling.unwrap_or(u32::MAX)).max(SMALLEST.min(self.next_side));
         if let Some(scene) = &mut self.scene {
             // Certaines vues du tour précédent peuvent être encore en service.
             for (current, _) in scene.views.values_mut() {
@@ -1134,6 +1151,7 @@ impl TextureManager {
         self.side = self.next_side;
         self.base = base;
         self.outdated = false;
+        self.ceiling = None;
         self.near.clear();
     }
 }
@@ -1964,6 +1982,42 @@ mod tests {
         assert_eq!(sheet(128).opacity(), Opacity::Other);
         let wood = dds::DdsImage::from_levels(DdsFormat::Bc1, vec![(4, 4, vec![0; 8])], false);
         assert_eq!(PreparedTexture::Dds(wood).opacity(), Opacity::Solid);
+    }
+
+    #[test]
+    fn a_scene_that_overflows_is_read_again_at_half_the_size_until_the_smallest() {
+        let Some(gpu) = crate::render::Gpu::take() else { return };
+        let mut t = TextureManager::new(&gpu.device, &gpu.queue, false, 1);
+        (t.memory, t.next_side) = (512 << 20, 1024);
+        t.plan(48);
+        t.clear();
+        assert_eq!(t.base, 1024);
+        t.water_bytes = 511 << 20;
+        assert!(!t.shrink() && !t.stale(), "le décor tient");
+        for side in [512, 256] {
+            t.water_bytes = 513 << 20;
+            assert!(t.shrink() && t.stale());
+            assert!(!t.shrink(), "une seule relecture à la fois");
+            t.restart();
+            assert_eq!((t.base, t.side, t.stale()), (side, 1024, false));
+        }
+        t.water_bytes = 513 << 20;
+        assert!(!t.shrink() && !t.stale(), "rien de plus petit");
+        // Un autre quartier repart de sa propre estimation.
+        t.plan(48);
+        t.clear();
+        assert_eq!(t.base, 1024);
+    }
+
+    #[test]
+    fn textures_yield_what_the_rest_of_the_game_takes() {
+        let room = crate::render::texture_room;
+        const G: u64 = 1 << 30;
+        assert_eq!(room(12 * G, 7 * G, 5 * G, 6 * G), 6 * G);
+        // Quatre gigaoctets de plus dans les pièces visitées : il n'en reste que trois.
+        assert_eq!(room(12 * G, 11 * G, 5 * G, 6 * G), 3 * G);
+        assert_eq!(room(12 * G, 12 * G, G, 6 * G), 12 * G / 16);
+        assert_eq!(room(12 * G, 0, G, 2 * G), 2 * G);
     }
 
     #[test]

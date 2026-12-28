@@ -2,7 +2,11 @@
 //! disparaissait avant d'être lue.
 
 use std::panic::{self, PanicHookInfo};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+/// Dernier relevé de la carte graphique, en Mio : employés, dont textures, et sa taille. Il dit ce qui
+/// l'a remplie quand elle déborde.
+pub static CARD: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
 
 /// Une erreur du fil principal s'écrit dans `REngine/Plantage.txt` et s'affiche dans une fenêtre.
 /// `quiet` : une capture ou une mesure n'a personne à prévenir.
@@ -31,7 +35,8 @@ fn explain(info: &PanicHookInfo) -> String {
     let payload = info.payload();
     let what = payload.downcast_ref::<String>().map(String::as_str).or_else(|| payload.downcast_ref::<&str>().copied());
     let place = info.location().map(|at| format!("\n({at})")).unwrap_or_default();
-    format!("{}{place}", describe(what.unwrap_or("erreur inconnue")))
+    let [used, textures, card] = [0, 1, 2].map(|i| CARD[i].load(Ordering::Relaxed));
+    format!("{}{place}\n\nMémoire vidéo : {used} Mio employés sur {card}, dont {textures} de textures.", describe(what.unwrap_or("erreur inconnue")))
 }
 
 fn describe(what: &str) -> String {

@@ -494,6 +494,7 @@ fn wear(
             sub.normals.iter_mut().for_each(|n| *n = root.apply_normal(*n));
         }
     }
+    let skull = if piece == Piece::Hair { skull(vfs, contents, actor, face, tints) } else { Vec::new() };
     for (index, sub) in model.submeshes.iter_mut().enumerate() {
         // Chaque forme a son `.egm` : celles d'une coiffure sont suffixées de leur nom.
         let egm = face.and_then(|face| {
@@ -527,7 +528,35 @@ fn wear(
             }
         }
         dye(vfs, contents, actor, key, piece, sub);
+        if piece == Piece::Hair && super::materials::is_hair(super::materials::pack(&sub.material)) {
+            super::hairline::mark(sub, &skull);
+        }
     }
+}
+
+/// Les points et les normales du crâne de ce personnage, dans le repère de sa coiffure. Vide si l'on n'en
+/// sait rien : la coiffure garde alors son bord d'origine.
+fn skull(vfs: &VirtualFileSystem, contents: &EsmContents, actor: &Actor, face: Option<&FaceGen>, tints: &SkinTints) -> Vec<([f32; 3], [f32; 3])> {
+    static BONE: OnceLock<Option<[f32; 3]>> = OnceLock::new();
+    let bone = BONE.get_or_init(|| {
+        let skeleton = nif::parse_skeleton(&vfs.read(SKELETON_MESH).ok()?).ok()?;
+        Some(skeleton.rest_pose().get(skeleton.find(HEAD_BONE)?)?.translation)
+    });
+    let read = || {
+        let path = contents.races.get(&actor.race)?.body(actor.female).head.as_deref()?;
+        let head = tints.original(path, || {
+            vfs.read_mesh(path).map_err(|e| e.to_string()).and_then(|bytes| nif::parse(&bytes).map_err(|e| e.to_string()))
+        });
+        let sub = head.ok()?.submeshes.into_iter().next().filter(|sub| sub.normals.len() == sub.positions.len())?;
+        let mut positions = sub.positions;
+        let egm = sibling(path, "", "egm");
+        if let Some((face, bytes)) = face.and_then(|face| Some((face, tints.shape(&egm, || vfs.read_mesh(&egm).ok())?))) {
+            apply_egm(&bytes, face, &mut positions);
+        }
+        let bone = (*bone)?;
+        Some(positions.into_iter().map(|p| std::array::from_fn(|i| p[i] - bone[i])).zip(sub.normals).collect())
+    };
+    read().unwrap_or_default()
 }
 
 /// Repère qui redresse les yeux et la bouche comme les coiffures.

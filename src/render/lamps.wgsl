@@ -12,6 +12,8 @@ struct LampMaps {
     scale: array<vec4<f32>, LAMP_TILES>,
     // xy = spirale sur tous les prélèvements, zw = la même sur la première moitié.
     disk: array<vec4<f32>, LAMP_TAPS>,
+    // Première tuile du soleil, nombre de tuiles. Leur axe est la sphère du personnage.
+    sun: vec4<f32>,
 };
 @group(2) @binding(3) var t_lamp_room: texture_depth_cube_array;
 @group(2) @binding(4) var t_lamp_people: texture_depth_2d;
@@ -95,6 +97,42 @@ fn lamp_shadow(light: u32, world: vec3<f32>, geometric: vec3<f32>) -> vec2<f32> 
         lit = min(lit, mix(1.0, seen / f32(LAMP_TAPS), place.z));
     }
     return vec2<f32>(mix(1.0, lit, weight), weight);
+}
+
+// L'ombre fine que les gens proches portent au soleil, sur eux-mêmes et sur ce qui les touche : le nez sur la
+// lèvre, le chapeau sur le front, le menton sur le cou. Plus loin, celle des cascades suffit.
+// Ce que le dernier appel a trouvé, pour qui veut teinter la pénombre.
+var<private> cut_by_body: f32 = 1.0;
+
+fn person_sun(world: vec3<f32>, n: vec3<f32>) -> f32 {
+    let toward = frame.shadow_light.xyz;
+    var lit = 1.0;
+    let first = u32(lamp_maps.sun.x);
+    for (var i = first; i < first + u32(lamp_maps.sun.y); i++) {
+        let body = lamp_maps.axis[i];
+        let near = 1.0 - smoothstep(0.85, 1.0, distance(world, body.xyz) / body.w);
+        if (near <= 0.0) { continue; }
+        let place = lamp_maps.place[i];
+        let nl = dot(n, toward);
+        let slope = sqrt(max(1.0 - nl * nl, 0.0));
+        let wrap = min(16.0 * max(-nl, 0.0), 8.0);
+        let outward = n * smoothstep(-0.2, 0.1, nl);
+        let spread = max(0.35, 1.6 * place.w);
+        let probe = world + outward * (0.12 + slope * (place.w + 0.8 * spread)) + toward * (wrap + 0.1 + place.w);
+        let clip = lamp_maps.tile_matrix[i] * vec4<f32>(probe, 1.0);
+        if (any(abs(clip.xy) >= vec2<f32>(1.0)) || clip.z <= 0.0) { continue; }
+        let at = place.xy + vec2<f32>(0.5 + 0.5 * clip.x, 0.5 - 0.5 * clip.y) * LAMP_TILE;
+        let low = place.xy + 1.0 / LAMP_ATLAS;
+        let high = place.xy + LAMP_TILE - 1.0 / LAMP_ATLAS;
+        var seen = 0.0;
+        for (var j = 0u; j < LAMP_TAPS; j++) {
+            if (j == 5u && (seen <= 0.0 || seen >= 5.0)) { seen *= f32(LAMP_TAPS) / 5.0; break; }
+            let uv = clamp(at + lamp_maps.disk[(j * 7u + 15u) % LAMP_TAPS].xy * lamp_maps.scale[i].xy * spread, low, high);
+            seen += textureSampleCompareLevel(t_lamp_people, s_shadow, uv, min(clip.z, 1.0));
+        }
+        lit = min(lit, mix(1.0, seen / f32(LAMP_TAPS), place.z * near));
+    }
+    return lit;
 }
 
 // Le rouge voyage plus loin sous la peau : la pénombre y vire au chaud avant de s'éteindre.

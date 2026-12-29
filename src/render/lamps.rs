@@ -44,6 +44,10 @@ const FACE: u32 = 512;
 /// Une tuile est deux fois plus haute que large, comme un corps debout.
 pub(super) const TILES: usize = 32;
 const COLUMNS: usize = 8;
+/// Celles que le soleil prend dehors, pour les gens les plus proches de l'œil.
+const SUNNY: usize = 8;
+/// Distances à l'œil entre lesquelles leur ombre fine s'efface : au-delà, un pixel vaut un texel des cascades.
+const SUN_FADE: [f32; 2] = [550.0, 750.0];
 const ATLAS: u32 = 4096;
 const TILE: [u32; 2] = [ATLAS / COLUMNS as u32, ATLAS / (TILES / COLUMNS) as u32];
 
@@ -305,6 +309,30 @@ fn frame_person(lamp: [f32; 3], reach: f32, center: [f32; 3], corners: &[[f32; 3
     Framing { axis, tan, matrix: view(lamp, [right, up, axis], tan, near, reach * 1.05) }
 }
 
+/// Cadre un personnage vu du soleil, dont les rayons sont parallèles. Rend aussi les demi-côtés du cadre.
+fn frame_sunlit(light: [f32; 3], center: [f32; 3], corners: &[[f32; 3]]) -> (Mat4, [f32; 2]) {
+    const NOTCH: f32 = 4.0;
+    let axis = vec3_normalize(light.map(|v| -v));
+    let reference = if axis[2].abs() > 0.98 { [0.0, 1.0, 0.0] } else { [0.0, 0.0, 1.0] };
+    let right = vec3_normalize(vec3_cross(axis, reference));
+    let up = vec3_cross(right, axis);
+    let half = [right, up, axis].map(|side| {
+        let most = corners.iter().map(|c| vec3_dot(side, std::array::from_fn(|a| c[a] - center[a])).abs()).fold(1.0, f32::max);
+        ((most * 1.03 / NOTCH).ceil() * NOTCH).min(512.0)
+    });
+    let mut m = [0.0; 16];
+    for (row, (side, half)) in [right, up, axis].into_iter().zip(half).enumerate() {
+        // La profondeur va de 0 à 1, les deux autres de -1 à 1.
+        let (scale, middle) = if row == 2 { (0.5 / half, 0.5) } else { (1.0 / half, 0.0) };
+        for c in 0..3 {
+            m[c * 4 + row] = side[c] * scale;
+        }
+        m[12 + row] = middle - vec3_dot(side, center) * scale;
+    }
+    m[15] = 1.0;
+    (m, [half[0], half[1]])
+}
+
 /// La tuile `number` : son coin et sa taille dans l'atlas, en coordonnées de texture.
 fn tile_place(number: usize) -> ([f32; 2], [f32; 2]) {
     let size = TILE.map(|side| side as f32 / ATLAS as f32);
@@ -353,10 +381,10 @@ struct Pair {
 
 /// Choisit les tuiles. La dernière place ne se gagne ni ne se perd d'un coup : l'ombre d'un couple
 /// s'efface à mesure que son importance rejoint celle du premier exclu.
-fn share_tiles(mut pairs: Vec<Pair>) -> Vec<Pair> {
+fn share_tiles(mut pairs: Vec<Pair>, most: usize) -> Vec<Pair> {
     pairs.sort_by(|a, b| b.importance.total_cmp(&a.importance));
-    let floor = pairs.get(TILES).map_or(0.0, |pair| pair.importance);
-    pairs.truncate(TILES);
+    let floor = pairs.get(most).map_or(0.0, |pair| pair.importance);
+    pairs.truncate(most);
     for pair in &mut pairs {
         pair.weight *= ((pair.importance - floor) / (0.4 * floor).max(1e-6)).clamp(0.0, 1.0);
     }
@@ -384,6 +412,8 @@ struct Uniform {
     /// xy = ce que vaut une unité à une unité de la lampe, en coordonnées d'atlas.
     scale: [[f32; 4]; TILES],
     disk: [[f32; 4]; TAPS],
+    /// Première tuile du soleil, nombre de tuiles. L'axe d'une telle tuile est la sphère du personnage.
+    sun: [f32; 4],
 }
 
 const VIEWS: usize = TILES + SLOTS * 6;
@@ -687,17 +717,96 @@ impl Renderer {
     /// Choisit les lampes, et prépare ce que leurs cartes ont à redessiner.
     pub(super) fn prepare_lamps(&mut self) {
         let room = self.lamp_room().filter(|(.., lights)| self.lamp_shadows && !lights.is_empty());
-        let Some((room, eye, lights)) = room.map(|(room, eye, lights)| (room, eye, lights.to_vec())) else {
-            if self.lamps.shown.is_some() {
-                self.lamps = Lamps::default();
-            }
-            return;
-        };
+        let room = room.map(|(room, eye, lights)| (room, eye, lights.to_vec()));
+        let sun = self.shadow_frame.as_ref().filter(|frame| self.open_air && frame.strength > 0.0).map(|frame| frame.light);
         let mut lamps = std::mem::take(&mut self.lamps);
-        let place = Some((room, self.scene_epoch));
+        let place = room.as_ref().map(|&(room, ..)| (room, self.scene_epoch));
         if lamps.shown != place {
             lamps = Lamps { shown: place, ..Default::default() };
         }
+        lamps.instances.clear();
+        lamps.faces.clear();
+        lamps.people.clear();
+        if room.is_some() || sun.is_some() {
+            let mut views = vec![super::camera::mat4_identity(); VIEWS];
+            let mut uniform: Uniform = bytemuck::Zeroable::zeroed();
+            for (k, tap) in uniform.disk.iter_mut().enumerate() {
+                // Spirale de Vogel : les premiers prélèvements d'une série plus longue restent répartis.
+                let (sin, cos) = (k as f32 * 2.399_963).sin_cos();
+                let near = ((k as f32 + 0.5) / TAPS as f32).sqrt();
+                let half = ((k as f32 + 0.5) / (TAPS / 2) as f32).sqrt();
+                *tap = [cos * near, sin * near, cos * half, sin * half];
+            }
+            if let Some((room, eye, lights)) = &room {
+                self.light_room(&mut lamps, (*room, *eye, lights), if sun.is_some() { TILES - SUNNY } else { TILES }, &mut uniform, &mut views);
+            }
+            if let Some(light) = sun {
+                self.sun_people(&mut lamps, light, &mut uniform, &mut views);
+            }
+            let maps = &mut self.shadows.lamps;
+            self.queue.write_buffer(&maps.uniform, 0, bytemuck::bytes_of(&uniform));
+            if !lamps.instances.is_empty() {
+                self.queue.write_buffer(&maps.views, 0, bytemuck::cast_slice(&views));
+                let bytes = bytemuck::cast_slice(&lamps.instances);
+                Self::write_growing(&self.device, &self.queue, &mut maps.instances, "Projeteurs des lampes", wgpu::BufferUsages::VERTEX, bytes);
+            }
+        }
+        self.lamps = lamps;
+    }
+
+    /// Les gens proches vus du soleil, chacun dans sa tuile. La première tranche des cartes du soleil compte
+    /// 1,3 unité par texel : un nez, un col ou le bord d'un chapeau y disparaissent. Ici un texel en vaut 0,13.
+    fn sun_people(&self, lamps: &mut Lamps, light: [f32; 3], uniform: &mut Uniform, views: &mut [Mat4]) {
+        let eye = self.camera.position;
+        let mut people: Vec<(f32, Person)> = self.people_on_stage(self.here).into_iter()
+            .map(|person| (distance2(person.sphere.0, eye).sqrt(), person))
+            .filter(|&(away, _)| away < SUN_FADE[1])
+            .collect();
+        people.sort_by(|a, b| a.0.total_cmp(&b.0));
+        // Comme pour les lampes, la dernière tuile ne se gagne ni ne se perd d'un coup.
+        let end = people.get(SUNNY).map_or(SUN_FADE[1], |next| next.0);
+        people.truncate(SUNNY);
+        let first = TILES - SUNNY;
+        uniform.sun = [first as f32, people.len() as f32, 0.0, 0.0];
+        for (k, (away, person)) in people.iter().enumerate() {
+            let tile = first + k;
+            let (center, radius) = person.sphere;
+            let (matrix, half) = frame_sunlit(light, center, &person.corners);
+            let (corner, size) = tile_place(tile);
+            views[tile] = into_tile(&matrix, tile);
+            uniform.matrix[tile] = matrix;
+            uniform.axis[tile] = [center[0], center[1], center[2], radius];
+            let fade = |from: f32, to: f32| ((to - away) / (to - from).max(1e-3)).clamp(0.0, 1.0);
+            let texel = (2.0 * half[0] / TILE[0] as f32).max(2.0 * half[1] / TILE[1] as f32);
+            uniform.place[tile] = [corner[0], corner[1], fade(SUN_FADE[0], SUN_FADE[1]).min(fade(0.85 * end, end)), texel];
+            uniform.scale[tile] = [size[0] / (2.0 * half[0]), size[1] / (2.0 * half[1]), 0.0, 0.0];
+            self.pose_for(lamps, person, &[tile]);
+        }
+    }
+
+    /// Range un personnage parmi ce que la passe des tuiles dessine, une fois par tuile.
+    fn pose_for(&self, lamps: &mut Lamps, person: &Person, tiles: &[usize]) {
+        for &number in &person.groups {
+            let group = &self.groups[number as usize];
+            // Un œil est au fond de son orbite : c'est la paupière qui projette.
+            if group.eye_point.is_some() || group.num_indices == 0 {
+                continue;
+            }
+            let start = lamps.instances.len() as u32;
+            lamps.instances.extend(tiles.iter().map(|&tile| InstanceRaw { lod_fade: tile as f32, ..group.instances[0] }));
+            lamps.people.push(Draw { group: number, range: start..lamps.instances.len() as u32 });
+        }
+    }
+
+    /// Les lampes d'une pièce : son décor là où il a changé, puis ses habitants, dans `most` tuiles au plus.
+    fn light_room(
+        &self,
+        lamps: &mut Lamps,
+        (room, eye, lights): (u16, [f32; 3], &[SceneLight]),
+        most: usize,
+        uniform: &mut Uniform,
+        views: &mut [Mat4],
+    ) {
         let dt = self.elapsed - lamps.clock;
         lamps.clock = self.elapsed;
 
@@ -713,12 +822,7 @@ impl Renderer {
 
         let people = self.people_on_stage(room);
         let spheres: Vec<Sphere> = people.iter().map(|person| person.sphere).collect();
-        let arrived = lamps.roster.update(&lights, eye, &spheres, dt);
-
-        lamps.instances.clear();
-        lamps.faces.clear();
-        lamps.people.clear();
-        let mut views = vec![super::camera::mat4_identity(); VIEWS];
+        let arrived = lamps.roster.update(lights, eye, &spheres, dt);
 
         // --- Le décor, là où il a changé ---
         // Une lampe peut voir derrière le joueur. Prendre toute la pièce,
@@ -754,14 +858,6 @@ impl Renderer {
         }
 
         // --- Les personnages ---
-        let mut uniform: Uniform = bytemuck::Zeroable::zeroed();
-        for (k, tap) in uniform.disk.iter_mut().enumerate() {
-            // Spirale de Vogel : les premiers prélèvements d'une série plus longue restent répartis.
-            let (sin, cos) = (k as f32 * 2.399_963).sin_cos();
-            let near = ((k as f32 + 0.5) / TAPS as f32).sqrt();
-            let half = ((k as f32 + 0.5) / (TAPS / 2) as f32).sqrt();
-            *tap = [cos * near, sin * near, cos * half, sin * half];
-        }
         let mut pairs = Vec::new();
         for (number, slot) in lamps.roster.slots.iter().enumerate() {
             let Some(slot) = slot.as_ref().filter(|slot| slot.weight > 0.0) else { continue };
@@ -781,7 +877,7 @@ impl Renderer {
             }
         }
         let mut tiles_of: Vec<Vec<usize>> = vec![Vec::new(); people.len()];
-        for (tile, pair) in share_tiles(pairs).into_iter().enumerate() {
+        for (tile, pair) in share_tiles(pairs, most).into_iter().enumerate() {
             let Some(slot) = &lamps.roster.slots[pair.slot] else { continue };
             let person = &people[pair.person];
             let framing = frame_person(slot.position, slot.radius, person.sphere.0, &person.corners);
@@ -801,26 +897,8 @@ impl Renderer {
             tiles_of[pair.person].push(tile);
         }
         for (person, tiles) in people.iter().zip(&tiles_of).filter(|(_, tiles)| !tiles.is_empty()) {
-            for &number in &person.groups {
-                let group = &self.groups[number as usize];
-                // Un œil est au fond de son orbite : c'est la paupière qui projette.
-                if group.eye_point.is_some() || group.num_indices == 0 {
-                    continue;
-                }
-                let start = lamps.instances.len() as u32;
-                lamps.instances.extend(tiles.iter().map(|&tile| InstanceRaw { lod_fade: tile as f32, ..group.instances[0] }));
-                lamps.people.push(Draw { group: number, range: start..lamps.instances.len() as u32 });
-            }
+            self.pose_for(lamps, person, tiles);
         }
-
-        let maps = &mut self.shadows.lamps;
-        self.queue.write_buffer(&maps.uniform, 0, bytemuck::bytes_of(&uniform));
-        if !lamps.instances.is_empty() {
-            self.queue.write_buffer(&maps.views, 0, bytemuck::cast_slice(&views));
-            let bytes = bytemuck::cast_slice(&lamps.instances);
-            Self::write_growing(&self.device, &self.queue, &mut maps.instances, "Projeteurs des lampes", wgpu::BufferUsages::VERTEX, bytes);
-        }
-        self.lamps = lamps;
     }
 
     /// Remplit les cartes : une passe par face de décor à refaire, une pour tous les personnages.
@@ -977,6 +1055,31 @@ mod tests {
         assert!(!face_sees(0, [0.0; 3], 300.0, [50.0, 0.0, 0.0], 0.0), "objet escamoté");
     }
 
+    /// Quelle que soit la hauteur du soleil, tout le corps tient dans la tuile, à 0,15 unité par texel au pire.
+    #[test]
+    fn a_person_fits_in_the_tile_of_the_sun() {
+        let center = [70_000.0, -3_000.0, 8_065.0];
+        let corners: Vec<[f32; 3]> = (0..8)
+            .map(|k| std::array::from_fn(|a| center[a] + [20.0, 15.0, 65.0][a] * if k >> a & 1 == 0 { -1.0 } else { 1.0 }))
+            .collect();
+        for light in [[0.0, 0.0, 1.0], [0.6, 0.0, 0.8], [-0.7, 0.7, 0.12], [0.0, -1.0, 0.0]] {
+            let light = vec3_normalize(light);
+            let (matrix, half) = frame_sunlit(light, center, &corners);
+            assert!(2.0 * half[1] / TILE[1] as f32 <= 0.15 && 2.0 * half[0] / TILE[0] as f32 <= 0.15, "{half:?}");
+            let m = into_tile(&matrix, TILES - 1);
+            let ([left, top], [w, h]) = tile_place(TILES - 1);
+            for &corner in &corners {
+                let c = project(&m, corner);
+                let (u, v) = ((c[0] + 1.0) / 2.0, (1.0 - c[1]) / 2.0);
+                assert!(c[3] == 1.0 && u >= left && u <= left + w && v >= top && v <= top + h, "{light:?} {corner:?}");
+                assert!((0.0..=1.0).contains(&c[2]));
+            }
+            // Ce qui est plus près du soleil est plus près de zéro.
+            let ahead = project(&m, std::array::from_fn(|a| center[a] + 5.0 * light[a]));
+            assert!(ahead[2] < project(&m, center)[2]);
+        }
+    }
+
     #[test]
     fn a_person_fits_in_the_tile_wherever_the_lamp_hangs() {
         let corners: Vec<[f32; 3]> = (0..8)
@@ -1079,7 +1182,7 @@ mod tests {
             let mut list: Vec<_> =
                 (0..TILES).map(|i| Pair { slot: i % SLOTS, person: i, importance: 10.0, weight: 1.0 }).collect();
             list.push(Pair { slot: 0, person: TILES, importance: last, weight: 1.0 });
-            share_tiles(list)
+            share_tiles(list, TILES)
         };
         let shared = pairs(1.0);
         assert_eq!(shared.len(), TILES);

@@ -164,9 +164,35 @@ fn kind(material: &NifMaterial) -> Kind {
     }
 }
 
+/// Ce matériau replié est-il celui d'une chevelure ?
+pub(super) fn is_hair(packed: u32) -> bool {
+    packed >> 16 & 15 == Kind::Hair as u32
+}
+
+/// Le grain qu'on lui voit de près, dans `fabric.wgsl` : 1 une toile, 2 un cuir, 3 une tenue, dont la même
+/// image mêle les deux. Zéro pour tout le reste, un livre et un pneu compris.
+fn stuff(material: &NifMaterial, kind: Kind) -> u32 {
+    if kind != Kind::Cloth {
+        return 0;
+    }
+    let path = material.diffuse.as_deref().unwrap_or("").to_ascii_lowercase().replace('/', "\\");
+    let path = path.split('|').next().unwrap_or("");
+    let name = path.rsplit('\\').next().unwrap_or("");
+    let has = |keys: &[&str]| keys.iter().any(|key| name.contains(key));
+    match () {
+        // Une plaque de blindage ou un casque ne sont ni tissés ni tannés.
+        _ if ["power", "combatarmor", "metalarmor", "spacesuit", "tesla", "mechanist"].iter().any(|hard| path.contains(hard)) => 0,
+        _ if path.contains("leather") || path.contains("cowboyhat") => 2,
+        _ if path.contains("\\headgear\\") => 0,
+        _ if path.contains("\\armor\\") || name.contains("couch") => 3,
+        _ if has(&["cloth", "curtain", "carpet"]) => 1,
+        _ => 0,
+    }
+}
+
 /// Ce que le shader doit savoir d'un matériau, replié dans [`PACKED`] :
 /// matière (16 à 19), rugosité sur 63 (20 à 25), part de métal sur 3 (26-27), force du reflet
-/// d'environnement sur 3 (28-29).
+/// d'environnement sur 3 (28-29), et de quoi l'étoffe est faite (30-31, voir [`stuff`]).
 pub(super) fn pack(material: &NifMaterial) -> u32 {
     if material.unlit || material.skin || material.eye || material.blend == BlendMode::Additive {
         return 0;
@@ -182,10 +208,11 @@ pub(super) fn pack(material: &NifMaterial) -> u32 {
         },
         _ => 0,
     };
-    if material.shader_flags & SPECULAR == 0 && mirror == 0 {
-        return 0;
-    }
     let kind = kind(material);
+    let stuff = stuff(material, kind) << 30;
+    if material.shader_flags & SPECULAR == 0 && mirror == 0 {
+        return stuff;
+    }
     // `α² = 2 / (g + 2)` est la rugosité d'un lobe de Blinn-Phong d'exposant `g`.
     let blinn = |g: f32| (2.0 / (g.clamp(1.0, 200.0) + 2.0)).powf(0.25);
     let [dull, bright] = kind.roughness();
@@ -204,7 +231,7 @@ pub(super) fn pack(material: &NifMaterial) -> u32 {
         Kind::Plain | Kind::Cloth if polished => 2,
         _ => 0,
     };
-    (kind as u32) << 16 | ((rough * 63.0).round() as u32) << 20 | metal << 26 | mirror << 28
+    (kind as u32) << 16 | ((rough * 63.0).round() as u32) << 20 | metal << 26 | mirror << 28 | stuff
 }
 
 #[cfg(test)]

@@ -46,8 +46,9 @@ const DRY: f32 = -1.0e6;
 const GRID: usize = 512;
 const SPANS: [f32; 4] = [1024.0, 512.0, 256.0, 48.0];
 /// Ce que couvre l'image des plaques, et le nombre de plaques par côté de ses quatre bruits.
-/// Les images de relief, les plaques, puis le grain de la peau : voir [`super::skin::grain`].
-const LAYERS: u32 = SPANS.len() as u32 + 2;
+/// Les images de relief, les plaques, puis le grain de la peau, de la toile, du cuir et des cheveux : voir
+/// [`super::skin::grain`] et [`super::fabric`].
+const LAYERS: u32 = SPANS.len() as u32 + 5;
 const PATCHES: (f32, [i32; 4]) = (4096.0, [9, 10, 11, 17]);
 
 /// Les traces et le sol lisent le même relief, dans les mêmes images.
@@ -474,12 +475,15 @@ fn layer_texels(layer: usize) -> Vec<Texel> {
         // d'abord à chaque pixel et pour chaque couche peinte.
         return (0..GRID * GRID).map(|i| PATCHES.1.map(|cells| noise(i % GRID, i / GRID, cells, cells as u32))).collect();
     }
-    let span = SPANS.get(layer).copied().unwrap_or(super::skin::GRAIN);
+    let span = SPANS.get(layer).copied().unwrap_or(if layer > 5 { super::fabric::SPAN } else { super::skin::GRAIN });
     let (heights, tones) = match layer {
         0 => (swells(), None),
         1 => (wind_ripples(), None),
         2 => { let (h, t) = clods(); (h, Some(t)) }
         5 => { let (h, t) = super::skin::grain(GRID); (h, Some(t)) }
+        6 => { let (h, t) = super::fabric::weave(GRID); (h, Some(t)) }
+        7 => { let (h, t) = super::fabric::leather(GRID); (h, Some(t)) }
+        8 => { let (h, t) = super::fabric::strands(GRID); (h, Some(t)) }
         _ => { let (h, t) = grains(); (h, Some(t)) }
     };
     let step = 2.0 * span / GRID as f32;

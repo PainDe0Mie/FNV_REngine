@@ -90,16 +90,30 @@ fn ordered(a: u32, b: u32) -> Pair {
 
 /// À chaque point, une normale commune, ou zéro si ses copies forment
 /// un angle vif (plus de 60°). Ne jamais ressouder les UV eux-mêmes.
+///
+/// Une mèche de cheveux est une feuille que le fichier double de son envers, aux mêmes points. Réunies, les deux
+/// faces s'annulaient, et 60 à 100 % des points d'une coiffure passaient pour des arêtes vives : le crâne était
+/// rond, la coiffure restait à facettes. Chaque face garde donc ses points à elle, et l'envers prend la normale
+/// opposée : moyennées à part, les deux courbes s'écartaient et l'envers dépassait en liseré sombre.
 fn weld(s: &NifSubMesh) -> (Vec<u32>, Vec<Point>) {
     let mut ids = HashMap::with_capacity(s.positions.len());
     let mut normals = vec![[0.0; 3]; s.positions.len()];
     let mut points = Vec::with_capacity(s.positions.len());
+    let mut backs = HashMap::new();
     for (i, (&p, &n)) in s.positions.iter().zip(&s.normals).enumerate() {
         let key = p.map(|v| if v == 0.0 { 0 } else { v.to_bits() });
-        let id = *ids.entry(key).or_insert(i);
+        let first = *ids.entry((key, false)).or_insert(i);
+        let id = match s.material.hair && dot(unit(s.normals[first]), unit(n)) < 0.0 {
+            true => *ids.entry((key, true)).or_insert(i),
+            false => first,
+        };
         points.push(id as u32);
-        for (sum, part) in normals[id].iter_mut().zip(unit(n)) {
-            *sum += part;
+        let way = if id == first { 1.0 } else { -1.0 };
+        for (sum, part) in normals[first].iter_mut().zip(unit(n)) {
+            *sum += way * part;
+        }
+        if id != first {
+            backs.insert(id, first);
         }
     }
     for n in &mut normals {
@@ -108,10 +122,15 @@ fn weld(s: &NifSubMesh) -> (Vec<u32>, Vec<Point>) {
     // Toutes les copies doivent rester dans le cône de 30° autour
     // de la moyenne, quel que soit l'ordre dans lequel elles arrivent.
     for (&id, &n) in points.iter().zip(&s.normals) {
-        let axis = &mut normals[id as usize];
-        if dot(*axis, unit(n)) < 0.866_025_4 {
+        let front = backs.get(&(id as usize));
+        let axis = &mut normals[front.map_or(id as usize, |&f| f)];
+        let along = dot(*axis, unit(n));
+        if front.map_or(along, |_| -along) < 0.866_025_4 {
             *axis = [0.; 3];
         }
+    }
+    for (&back, &front) in &backs {
+        normals[back] = normals[front].map(|v| -v);
     }
     (points, normals)
 }
@@ -168,7 +187,25 @@ fn cuts(s: &NifSubMesh, ids: &[u32], normals: &[Point]) -> HashMap<Pair, Point> 
             }
         }
     }
-    edges.into_iter().filter(|(_, e)| e.uses == 2 && e.shift != [0.0; 3]).map(|(pair, e)| (pair, e.shift)).collect()
+    let mut cuts: HashMap<Pair, Point> =
+        edges.into_iter().filter(|(_, e)| e.uses == 2 && e.shift != [0.0; 3]).map(|(pair, e)| (pair, e.shift)).collect();
+    if s.material.hair {
+        // Une arête ne se coupe que si l'endroit et l'envers la coupent tous les deux : sinon une fente s'ouvre.
+        let bits = |t: u32| s.positions[t as usize].map(|v| if v == 0.0 { 0 } else { v.to_bits() });
+        let place = |[a, b]: Pair| (bits(a).min(bits(b)), bits(a).max(bits(b)));
+        let mut whole = std::collections::HashSet::new();
+        for face in s.indices.as_chunks::<3>().0 {
+            let f = face.map(|t| ids[t as usize]);
+            for (x, y) in [(0, 1), (1, 2), (2, 0)] {
+                let pair = ordered(f[x], f[y]);
+                if !cuts.contains_key(&pair) {
+                    whole.insert(place(pair));
+                }
+            }
+        }
+        cuts.retain(|&pair, _| !whole.contains(&place(pair)));
+    }
+    cuts
 }
 
 /// Un os commun s'additionne avant de retenir les quatre poids les plus
@@ -310,6 +347,29 @@ fn subdivide(s: &mut NifSubMesh, level: u8) -> Vec<Pair> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Une mèche et son envers, aux mêmes points : les deux se courbent, et se recouvrent encore.
+    #[test]
+    fn a_doubled_lock_of_hair_bends_on_both_sides() {
+        let mut lock = arc();
+        let n = lock.positions.len() as u32;
+        let (positions, normals, uvs, colors) = (lock.positions.clone(), lock.normals.clone(), lock.uvs.clone(), lock.colors.clone());
+        let back: Vec<u32> = lock.indices.as_chunks::<3>().0.iter().flat_map(|&[a, b, c]| [n + a, n + c, n + b]).collect();
+        lock.positions.extend(positions);
+        lock.normals.extend(normals.iter().map(|v| v.map(|x| -x)));
+        lock.uvs.extend(uvs);
+        lock.colors.extend(colors);
+        lock.indices.extend(back);
+        let mut solid = lock.clone();
+        assert!(refine(&mut solid, 1).is_empty(), "ailleurs, deux faces opposées restent une arête vive");
+        lock.material.hair = true;
+        let parents = refine(&mut lock, 1);
+        assert!(!parents.is_empty() && lock.triangle_count() > 4);
+        for added in &lock.positions[2 * n as usize..] {
+            let twins = lock.positions.iter().filter(|p| p.iter().zip(added).all(|(a, b)| (a - b).abs() < 1e-6)).count();
+            assert!(twins.is_multiple_of(2), "{added:?} n'a pas de jumeau");
+        }
+    }
 
     // Deux faces tournées vers +Z, séparées par une couture de texture.
     fn arc() -> NifSubMesh {

@@ -1221,7 +1221,12 @@ fn sun_shadow(world_position: vec3<f32>, n: vec3<f32>) -> f32 {
 }
 
 fn cast_shadow(world_position: vec3<f32>, n: vec3<f32>) -> f32 {
-    if (!RAYS || frame.materials.z < 1.0) { return mapped_shadow(world_position, n, 0); }
+    if (!RAYS || frame.materials.z < 1.0) {
+        let wide = mapped_shadow(world_position, n, 0);
+        if (wide <= 1.0 - frame.shadow_light.w + 0.001) { return wide; }
+        cut_by_body = person_sun(world_position, n);
+        return min(wide, 1.0 - frame.shadow_light.w * (1.0 - cut_by_body));
+    }
     let strength = frame.shadow_light.w;
     if (strength <= 0.0) { return 1.0; }
     // Les feuillages ploient au vent : leur ombre reste celle des cartes, dans leurs propres tranches.
@@ -1502,7 +1507,9 @@ fn shade_model(in: VertexOutput) -> SceneOutput {
 
     // Test alpha : feuillages, grillages, panneaux ajourés. Le rejet doit venir avant tout
     // calcul d'éclairage pour ne pas payer inutilement.
-    let least = hold_at(in.flags, in.alpha_threshold, in.clip_position.xy, distance(in.world_position, frame.camera_pos.xyz));
+    let away_from_eye = distance(in.world_position, frame.camera_pos.xyz);
+    let least = hold_at(in.flags, in.alpha_threshold, vertex_color.a, in.clip_position.xy, away_from_eye, in.uv);
+    base.a = hair_alpha(in.flags, tex_color.a, vertex_color.a, in.uv, ddx, ddy, away_from_eye);
     if (in.alpha_threshold > 0.0 && base.a < least) {
         discard;
     }
@@ -1554,6 +1561,7 @@ fn shade_model(in: VertexOutput) -> SceneOutput {
         let grain = skin_grain(in.flags, in.uv, ddx, ddy, distance(frame.camera_pos.xyz, in.world_position), units);
         // Longueur de la normale filtrée : elle raccourcit quand le relief se disperse.
         var evenness = 1.0;
+        var strands = vec3<f32>(0.0);
         var n_texel = vec4<f32>(0.5, 0.5, 1.0, 0.0);
         // La normale de repli 1×1 reprend exactement le rendu sans carte.
         if (has_normal && is_ground && relief > 0.0) {
@@ -1563,7 +1571,12 @@ fn shade_model(in: VertexOutput) -> SceneOutput {
         } else if (has_normal && !is_ground) {
             let texel = textureSampleGrad(t_normal, s_normal, hollow.uv, ddx, ddy);
             let pores = vec4<f32>(-0.5 * grain.slope, 0.0, 0.0);
-            let surface = mapped_surface(geometric, px, py, ddx, ddy, texel + pores);
+            let away = distance(frame.camera_pos.xyz, in.world_position);
+            let worn = cloth_grain(in.flags, in.uv, ddx, ddy, away, units, texel.a);
+            strands = hair_strands(in.flags, in.uv, ddx, ddy, away, units);
+            base = vec4<f32>(base.rgb * worn.shade * (1.0 + 0.7 * strands.z), base.a);
+            let threads = vec4<f32>(-0.5 * (0.8 * worn.slope + 0.7 * strands.xy), 0.0, 0.0);
+            let surface = mapped_surface(geometric, px, py, ddx, ddy, texel + pores + threads);
             n = surface.xyz;
             n_texel = texel;
             normal_alpha = texel.a;
@@ -1664,7 +1677,7 @@ fn shade_model(in: VertexOutput) -> SceneOutput {
             let along = cross(py, n) * ddx.y + cross(n, px) * ddy.y;
             // Chaque mèche peinte penche un peu à sa façon : le reflet se brise au lieu de faire un bandeau.
             let lean = 0.45 * (clamp(luminance(tex_color.rgb) * 2.2, 0.0, 1.0) - 0.45);
-            matter.strand = along * inverseSqrt(max(dot(along, along), 1e-20)) + n * lean;
+            matter.strand = along * inverseSqrt(max(dot(along, along), 1e-20)) + n * (lean + 0.55 * strands.z);
         }
         // Sans reflet demandé, aucun : l'ancien lobe commun ne sert plus qu'à la peau.
         if (frame.materials.x > 0.0 && (in.flags & 128u) == 0u) { gloss = 0.0; }
@@ -1711,7 +1724,12 @@ fn shade_model(in: VertexOutput) -> SceneOutput {
             direct = skin_diffuse(skin, dot(n, d), max(dot(n, d), 0.0), max(-dot(eye, d), 0.0)) * frame.sun_direction.w
                    + skin_diffuse(skin, dot(n, m), max(dot(n, m), 0.0), max(-dot(eye, m), 0.0)) * frame.sunlight.w;
         }
-        lit = ambient_term + matter.albedo * (frame.sunlight.rgb * (direct * shade) * SUN_GAIN + lamps.diffuse);
+        var reaching = vec3<f32>(shade);
+        if (skin.quality > 0.0) {
+            // Au bord de l'ombre d'un nez ou d'un chapeau, le rouge a voyagé sous la peau.
+            reaching += (skin_penumbra(skin, cut_by_body) - cut_by_body) * min(shade / max(cut_by_body, 0.05), 1.0);
+        }
+        lit = ambient_term + matter.albedo * (frame.sunlight.rgb * (direct * reaching) * SUN_GAIN + lamps.diffuse);
         if (matter.kind != KIND_MATTE) {
             // L'astre le plus haut mène ; à l'instant du relais les deux s'annulent.
             let by_day = frame.sun_direction.w >= frame.sunlight.w;
@@ -1965,6 +1983,7 @@ fn model_shader_with(rays: &str) -> String {
     let ground = include_str!("ground.wgsl");
     let rocks = include_str!("rocks.wgsl");
     let materials = include_str!("materials.wgsl");
+    let fabric = include_str!("fabric.wgsl");
     let veils = include_str!("veils.wgsl");
     let puffs = include_str!("puffs.wgsl");
     let ahead = include_str!("ahead.wgsl");
@@ -1979,7 +1998,7 @@ fn model_shader_with(rays: &str) -> String {
          const BRIGHTEST: f32 = {:?};\n\
          const FLAME_GAIN: f32 = {:?};\n\
          const FLAME_DEPTH: f32 = {:?};\n\
-         {WIND_SWAY}{FOLD_NORMAL}{UNFOLD_NORMAL}{GLOW_AND_LAMPS}{MODEL_SHADER_BODY}\n{rays}\n{skin}\n{eyes}\n{water}\n{ground}\n{relief}\n{soil}\n{rocks}\n{materials}\n{veils}\n{puffs}\n{spill}\n{lamps}\n{bounce}\n{ahead}\n{}{}",
+         {WIND_SWAY}{FOLD_NORMAL}{UNFOLD_NORMAL}{GLOW_AND_LAMPS}{MODEL_SHADER_BODY}\n{rays}\n{skin}\n{eyes}\n{water}\n{ground}\n{relief}\n{soil}\n{rocks}\n{materials}\n{fabric}\n{veils}\n{puffs}\n{spill}\n{lamps}\n{bounce}\n{ahead}\n{}{}",
         frame_uniform(),
         super::clouds::reader_shader(),
         super::windows::SHELL_MARGIN,
@@ -2315,6 +2334,9 @@ fn fs_main(in: VertexOutput) -> @location(0) f32 {
         return 1.0; // trop loin pour que le voisinage dise quoi que ce soit
     }
     let reach = min(span, MAX_PIXELS);
+    // De tout près, le plafond coupe la recherche à quelques unités, et quatre pas égaux enjambent le coin
+    // d'une bouche ou le pli d'un col : les premiers se resserrent alors autour du pixel.
+    let close = smoothstep(200.0, 500.0, span);
 
     let pixel = vec2<u32>(coord);
     let rotation = slice_rotation(pixel);
@@ -2349,7 +2371,8 @@ fn fs_main(in: VertexOutput) -> @location(0) f32 {
         // jusqu'à l'arrière.
         var horizon = vec2<f32>(-1.0, -1.0);
         for (var s = 0; s < STEPS; s++) {
-            let march = (f32(s) + offset + 0.5) / f32(STEPS) * reach;
+            let along = (f32(s) + offset + 0.5) / f32(STEPS);
+            let march = mix(along, along * along, close) * reach;
             let delta = vec2<i32>(round(screen_dir * march));
 
             for (var side = 0; side < 2; side++) {

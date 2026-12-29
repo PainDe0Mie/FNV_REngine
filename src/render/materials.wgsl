@@ -149,10 +149,32 @@ fn hair_glint(m: Matter, n: vec3<f32>, eye: vec3<f32>, light: vec3<f32>) -> vec3
 // La lisière d'une chevelure : la texture y peint des cheveux de plus en plus rares, qu'un seuil unique
 // tranchait net, comme le bord d'une perruque. Un seuil propre à chaque pixel, qui change d'une image à
 // l'autre, les laisse à moitié présents ; l'anticrénelage temporel en fait la moyenne.
-fn hold_at(flags: u32, threshold: f32, place: vec2<f32>, distance: f32) -> f32 {
+fn hold_at(flags: u32, threshold: f32, vertex: f32, place: vec2<f32>, distance: f32, uv: vec2<f32>) -> f32 {
     if (frame.temporal.w == 0.0 || threshold <= 0.0 || matter_kind(flags) != KIND_HAIR) { return threshold; }
     let near = 1.0 - smoothstep(70.0, 220.0, distance);
-    return mix(threshold, mix(0.12, 0.66, dither_threshold(place)), near);
+    if (near <= 0.0) { return threshold; }
+    if (vertex >= 0.9985) { return mix(threshold, mix(0.12, 0.66, dither_threshold(place)), near); }
+    // Les cheveux s'en vont mèche par mèche, pas grain par grain.
+    let strand = textureSampleLevel(t_grains, s_grains, uv * 3.0, 8, 0.0).w;
+    return mix(threshold, mix(0.12, 0.66, mix(dither_threshold(place), strand, 0.3)), near);
+}
+
+// La hauteur que code l'opacité d'un sommet : la même que dans `hairline.rs`.
+const HAIR_REACH: f32 = 3.0;
+
+// L'opacité d'un pixel. Celle d'une chevelure porte dans ses sommets leur hauteur au-dessus du crâne. Là où elle
+// le touche, une lecture plus large de la texture dit combien le bord est proche, et les mèches s'y raréfient sur
+// un centimètre. Une coiffure est dépliée sur trente unités environ : c'est ce que vaut la largeur choisie.
+fn hair_alpha(flags: u32, painted: f32, vertex: f32, uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, distance: f32) -> f32 {
+    // Un sommet à pleine opacité n'a pas de crâne : un sourcil, une barbe, et tout ce qui n'est pas cheveu.
+    if ((flags & (128u | 16384u)) != 0u || ((flags >> 16u) & 15u) != KIND_HAIR || vertex >= 0.9985) { return painted * vertex; }
+    let close = (1.0 - smoothstep(0.5, 1.4, vertex * HAIR_REACH)) * (1.0 - smoothstep(110.0, 220.0, distance));
+    if (frame.temporal.w == 0.0 || close <= 0.0 || painted <= 0.0) { return painted; }
+    let wide = textureSampleGrad(t_diffuse, s_diffuse, uv, max(abs(dx), vec2<f32>(0.09, 0.0)), max(abs(dy), vec2<f32>(0.0, 0.09))).a;
+    // La moitié des mèches va jusqu'au bord, pour que le front ne recule pas. Une patte ou une mèche isolée,
+    // que cette lecture large ne voit presque plus, reste entière.
+    let sparse = 0.45 + 0.55 * clamp((wide - 0.40) * 1.75, 0.0, 1.0);
+    return painted * mix(1.0, sparse, close * smoothstep(0.12, 0.32, wide));
 }
 
 // Les mèches enveloppent : la lumière passe de l'une à l'autre au-delà de l'arête.

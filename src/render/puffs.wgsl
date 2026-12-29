@@ -178,10 +178,14 @@ fn fs_puff(in: VolumeOutput) -> SceneOutput {
     return puff_out(vec4<f32>(lit, weight * shown));
 }
 
+/// Ce qui brûle sous l'émetteur, en hauteurs : les flammes du jeu y débordent de leur rayon.
+const FLAME_FOOT: f32 = 0.2;
+
 /// Un feu entier : une langue qui se rétrécit, tordue de plus en plus haut par un bruit qui monte.
 /// `p` part du pied du foyer, x et y en rayons, z en hauteurs.
 fn flame_heat(p: vec3<f32>, slim: f32, seed: vec3<f32>, time: f32) -> f32 {
-    if (p.z <= -0.12 || p.z >= 1.0) { return 0.0; }
+    let aside = length(p.xy);
+    if (p.z <= -FLAME_FOOT || p.z >= 1.0 || aside >= 1.45) { return 0.0; }
     let rise = p.z * slim;
     let q = vec3<f32>(p.xy * 0.21, rise * 0.11 - time * 0.42) + seed;
     let sway = textureSampleLevel(t_puff_noise, s_diffuse, q * 0.55, 0.0).rg - 0.5;
@@ -190,9 +194,10 @@ fn flame_heat(p: vec3<f32>, slim: f32, seed: vec3<f32>, time: f32) -> f32 {
     let fine = textureSampleLevel(t_puff_noise, s_diffuse, vec3<f32>(bent * 0.62 + n.xy * 0.10, rise * 0.30 - time * 1.05) + seed.zxy, 0.0).g;
     let licks = n.x * 0.50 + n.y * 0.24 + fine * 0.26;
     // Le foyer s'arrondit au pied et s'effile en haut.
-    let width = 0.95 * sqrt(clamp((p.z + 0.12) * 5.0, 0.0, 1.0)) * pow(max(1.0 - p.z, 0.0), 0.65);
+    let width = 0.95 * sqrt(clamp((p.z + FLAME_FOOT) * 4.0, 0.0, 1.0)) * pow(max(1.0 - p.z, 0.0), 0.85);
     let core = 1.0 - length(bent) / max(width, 0.02);
-    return smoothstep(0.02, 0.92, core * 1.35 + (licks - 0.60) * (1.0 + 2.3 * p.z));
+    // Une langue qui se tord sortait de son volume, et s'y coupait d'un trait vertical.
+    return smoothstep(0.02, 0.92, core * 1.35 + (licks - 0.60) * (1.0 + 2.3 * p.z)) * (1.0 - smoothstep(0.95, 1.42, aside));
 }
 
 /// Du rouge sombre des pointes au jaune presque blanc du cœur.
@@ -213,7 +218,7 @@ fn fs_flame(in: VolumeOutput) -> SceneOutput {
     let eye = (frame.camera_pos.xyz - in.anchor) / size;
     let ray = look.way / size;
     let steep = select(ray, vec3<f32>(1e-7), abs(ray) < vec3<f32>(1e-7));
-    let a = (vec3<f32>(-1.0, -1.0, -0.12) - eye) / steep;
+    let a = (vec3<f32>(-1.0, -1.0, -FLAME_FOOT) - eye) / steep;
     let b = (vec3<f32>(1.0) - eye) / steep;
     let near = min(a, b);
     let past = max(a, b);
@@ -224,16 +229,23 @@ fn fs_flame(in: VolumeOutput) -> SceneOutput {
     let steps = clamp(ceil((leave - enter) / (wide * 0.16)), 4.0, 16.0);
     let stride = (leave - enter) / steps;
     let time = frame.camera_pos.w;
+    // Une flamme cache ce qui brûle derrière elle. Additionnées sans fin, les langues d'un grand
+    // foyer et ses trois ou quatre feux superposés donnaient un blanc uni, sans une flamme lisible.
     var glow = vec3<f32>(0.0);
+    var through = 1.0;
     for (var k = 0.0; k < steps; k += 1.0) {
         let at = eye + ray * (enter + stride * (k + look.grain));
         let heat = flame_heat(vec3<f32>(at.xy * 1.45, at.z), tall / wide, seed, time);
-        glow += flame_color(heat) * heat;
+        let taken = 1.0 - exp(-FLAME_DEPTH * heat * stride / wide);
+        glow += through * taken * flame_color(heat);
+        through *= 1.0 - taken;
     }
-    glow *= stride / wide * FLAME_GAIN;
+    // Le halo part de ce qui dépasse le seuil, et ses six étages s'additionnent. Réglée pour le jour,
+    // la flamme le dépassait la nuit de trois fois : elle suit donc ce que l'œil prend pour du blanc.
+    glow *= FLAME_GAIN * min(frame.tonemap.z, 2.2) / max(frame.tonemap.x, 0.01);
     let far = distance(in.anchor, frame.camera_pos.xyz);
     glow *= 1.0 - puff_haze(in.anchor, far);
-    return puff_out(vec4<f32>(glow * in.color.rgb, in.color.a));
+    return puff_out(vec4<f32>(glow * in.color.rgb, 1.0 - through) * in.color.a);
 }
 
 struct PlumeOutput {

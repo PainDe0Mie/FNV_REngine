@@ -1959,12 +1959,14 @@ fn model_shader_with(rays: &str) -> String {
          const SHELL_MARGIN: f32 = {:?};\n\
          const BRIGHTEST: f32 = {:?};\n\
          const FLAME_GAIN: f32 = {:?};\n\
+         const FLAME_DEPTH: f32 = {:?};\n\
          {WIND_SWAY}{FOLD_NORMAL}{GLOW_AND_LAMPS}{MODEL_SHADER_BODY}\n{rays}\n{skin}\n{eyes}\n{water}\n{ground}\n{relief}\n{soil}\n{rocks}\n{materials}\n{veils}\n{puffs}\n{lamps}\n{bounce}\n{ahead}\n{}",
         frame_uniform(),
         super::clouds::reader_shader(),
         super::windows::SHELL_MARGIN,
         super::materials::BRIGHTEST,
         super::puffs::FLAME_GAIN,
+        super::puffs::FLAME_DEPTH,
         super::windows::PANE_SHADER,
     )
 }

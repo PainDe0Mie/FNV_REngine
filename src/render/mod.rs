@@ -5405,6 +5405,7 @@ fn make_particle_pipeline(
             compilation_options: Default::default(),
             targets: &scene_targets(
                 match blend {
+                    _ if entry_point == "fs_flame" => wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING,
                     BlendMode::Additive => additive,
                     _ => wgpu::BlendState::ALPHA_BLENDING,
                 },

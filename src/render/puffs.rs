@@ -52,8 +52,10 @@ pub(super) struct Plume {
     pub fades: [f32; 2],
 }
 
-/// Force d'un feu traversé sur la largeur de son foyer.
-pub(super) const FLAME_GAIN: f32 = 2.6;
+/// Éclat du cœur d'un feu, en parts de ce que l'œil prend pour du blanc à cette heure.
+pub(super) const FLAME_GAIN: f32 = 1.1;
+/// Ce qu'un rayon de foyer arrête de lumière.
+pub(super) const FLAME_DEPTH: f32 = 2.2;
 
 /// En dessous, une particule est une étincelle ou un filet : le carré suffit.
 const SMALLEST: f32 = 20.0;

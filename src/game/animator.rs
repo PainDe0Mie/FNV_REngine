@@ -48,6 +48,11 @@ const ACTION_FADE: f32 = 0.1;
 /// Assez long pour qu'une jambe ne saute pas d'une pose à l'autre au démarrage, assez court pour
 /// qu'un personnage qui s'arrête ne semble pas glisser encore un pas.
 const FADE: f32 = 0.25;
+/// La même durée quand on s'arrête : les pieds se rejoignent d'un pas, au lieu de filer l'un vers l'autre.
+const HALTING: f32 = 0.42;
+/// À quelle vitesse tournent les pivots du jeu, en radians par seconde, relevée sur le pied posé. Les
+/// habitants tournent plus vite qu'eux : jouée telle quelle, la séquence laissait les pieds patiner.
+const PIVOTING: f32 = 1.25;
 
 /// Le même fondu pour un geste : une main qui monte du flanc à la bouche en un quart de seconde
 /// part comme un coup.
@@ -953,7 +958,9 @@ pub struct Animator {
     ///
     /// Plusieurs, parce qu'on change d'avis en chemin : tourner, avancer, s'arrêter tiennent dans un
     /// quart de seconde. À n'en garder qu'une, le corps sautait à la pose de la deuxième.
-    leaving: Vec<(Playing, f32)>,
+    ///
+    /// Le dernier nombre est la durée de ce fondu.
+    leaving: Vec<(Playing, f32, f32)>,
     /// Un groupe imposé de l'extérieur, joué à sa cadence propre quoi que fasse le corps.
     forced: Option<Group>,
     /// L'arme tenue, sortie ou non. Rangée, le corps se tient mains vides.
@@ -966,6 +973,11 @@ pub struct Animator {
     /// Une séquence propre à l'arme, jouée une fois par-dessus tout le reste : le tir, le
     /// rechargement. Voir [`Animator::perform`].
     once: Option<(std::sync::Arc<Clip>, f32)>,
+    /// Cette séquence entre en fondu : voir [`Animator::handle`] et [`Animator::strike`].
+    eased: bool,
+    /// À quel point les jambes sont arrêtées, de 0 en marche à 1 debout : la part que leur prennent les
+    /// gestes du corps entier. À les rendre d'un coup à celui d'un tir, un pied sautait de cinquante unités.
+    planted: f32,
     /// Les gestes par-dessus la pose, le plus récent à la fin : voir [`Animator::gesture`].
     gestures: Vec<Layer>,
     /// Il ne bouge plus de lui-même : inconscient, ou à terre.
@@ -1016,6 +1028,8 @@ impl Animator {
             guarded: 0.0,
             action: None,
             once: None,
+            eased: false,
+            planted: 1.0,
             gestures: Vec::new(),
             frozen: false,
         }
@@ -1110,22 +1124,20 @@ impl Animator {
     /// Pose les gestes sur la pose du moment. En marchant, les jambes gardent leur pas ; assis, le
     /// geste entier — bassin compris — tourne avec le siège.
     pub fn overlay_gestures(&self, pose: &mut Vec<NifTransform>, moves: &Moves, skeleton: &Skeleton, seat: Option<&SeatFrame>) {
-        let walking = self.current.group.moves() && seat.is_none();
         for layer in &self.gestures {
             let clip = &layer.gesture.clip;
             let mask: Vec<bool> = clip
                 .bones
                 .iter()
                 .enumerate()
-                .map(|(bone, &on)| on && (!walking || moves.upper[bone]) && seat.is_none_or(|seat| Some(bone) != seat.root))
+                .map(|(bone, &on)| on && seat.is_none_or(|seat| Some(bone) != seat.root))
                 .collect();
-            let mut over = pose.clone();
             let mut played = clip.sample(skeleton, layer.gesture.time);
             if let Some(seat) = seat {
                 seat.turn(&mut played, skeleton);
             }
-            overlay(&mut over, &played, &mask);
-            *pose = animation::blend(pose, &over, smooth(layer.weight));
+            let legs = if seat.is_some() { 1.0 } else { smooth(self.planted) };
+            *pose = cover(pose, &played, &mask, &moves.upper, smooth(layer.weight), legs);
         }
     }
 
@@ -1133,6 +1145,24 @@ impl Animator {
     /// remplace celle qui jouait encore — un second tir reprend le recul depuis le début.
     pub fn perform(&mut self, clip: std::sync::Arc<Clip>) {
         self.once = Some((clip, 0.0));
+        self.eased = false;
+    }
+
+    /// Joue une fois un geste qui n'a rien d'un choc : un rechargement. La main quitte le canon en un dixième
+    /// de seconde, au lieu de se retrouver à la ceinture à l'image suivante.
+    pub fn handle(&mut self, clip: std::sync::Arc<Clip>) {
+        // Une cartouche après l'autre, la main est déjà là.
+        let resting = self.once.is_none();
+        self.perform(clip);
+        self.eased = resting;
+    }
+
+    /// Le coup d'un habitant. Celui qui court porte l'arme contre lui : il l'abaisse en un dixième de seconde,
+    /// là où les deux mains descendaient de quarante unités dans la première image du tir.
+    pub fn strike(&mut self, clip: std::sync::Arc<Clip>) {
+        let running = self.once.is_none() && self.current.group.fast();
+        self.perform(clip);
+        self.eased = running;
     }
 
     /// Donne l'arme tenue et dit si elle est sortie. Sortir ou ranger l'arme joue la séquence
@@ -1258,16 +1288,24 @@ impl Animator {
             };
             let duration = moves.get(build, group).map_or(0.0, |c| c.animation.duration());
             let entering = Playing { group, time: progress * duration };
-            self.leaving.push((std::mem::replace(&mut self.current, entering), 0.0));
+            let fade = if self.current.group.moves() && !group.moves() { HALTING } else { FADE };
+            self.leaving.push((std::mem::replace(&mut self.current, entering), 0.0, fade));
         }
 
         let rate = |playing: Playing| match moves.get(build, playing.group) {
             Some(clip) if playing.group.moves() && clip.pace > 0.0 && self.forced.is_none() => {
                 (motion.speed / clip.pace).clamp(RATE.0, RATE.1)
             }
+            Some(_) if matches!(playing.group, Group::TurnLeft | Group::TurnRight) && self.forced.is_none() => {
+                (motion.turn.abs() / PIVOTING).clamp(0.6, 2.2)
+            }
             _ => 1.0,
         };
         self.aim_time += dt;
+        self.planted = match self.current.group.moves() {
+            true => (self.planted - dt / FADE).max(0.0),
+            false => (self.planted + dt / HALTING).min(1.0),
+        };
         if let Some((clip, time)) = &mut self.once {
             *time += dt;
             if *time >= clip.animation.duration() {
@@ -1302,13 +1340,13 @@ impl Animator {
             }),
             false => None,
         };
-        for (leaving, fade) in &mut self.leaving {
+        for (leaving, fade, length) in &mut self.leaving {
             let leaving_rate = rate(*leaving);
             advance(moves, build, leaving, dt * leaving_rate);
-            *fade += dt / FADE;
+            *fade += dt / *length;
         }
         // Un fondu achevé efface tout ce qui le précédait.
-        if let Some(done) = self.leaving.iter().rposition(|&(_, fade)| fade >= 1.0) {
+        if let Some(done) = self.leaving.iter().rposition(|&(_, fade, _)| fade >= 1.0) {
             self.leaving.drain(..=done);
         }
         footfall
@@ -1365,9 +1403,9 @@ impl Animator {
                 (_, None, None) => rest(skeleton),
             }
         };
-        let mut layers = self.leaving.iter().map(|&(playing, _)| playing).chain([self.current]).map(sample);
+        let mut layers = self.leaving.iter().map(|&(playing, ..)| playing).chain([self.current]).map(sample);
         let mut pose = layers.next().unwrap_or_else(|| rest(skeleton));
-        for (&(_, fade), next) in self.leaving.iter().zip(layers) {
+        for (&(_, fade, _), next) in self.leaving.iter().zip(layers) {
             pose = animation::blend(&pose, &next, smooth(fade));
         }
         if armed && self.sighted > 0.0 && let Some(clip) = moves.actions.get(&(self.stance, Action::Sight)) {
@@ -1376,12 +1414,9 @@ impl Animator {
             pose = animation::blend(&pose, &raised, smooth(self.sighted));
         }
         if armed && self.guarded > 0.0 && let Some(clip) = moves.actions.get(&(self.stance, Action::Guard)) {
-            let mut raised = pose.clone();
             // En marchant, les jambes gardent leur pas.
-            let walking = self.current.group.moves();
-            let mask: Vec<bool> = moves.upper.iter().zip(&clip.bones).map(|(u, b)| *b && (*u || !walking)).collect();
-            overlay(&mut raised, &clip.sample(skeleton, looped(clip, self.aim_time)), &mask);
-            pose = animation::blend(&pose, &raised, smooth(self.guarded));
+            let raised = clip.sample(skeleton, looped(clip, self.aim_time));
+            pose = cover(&pose, &raised, &clip.bones, &moves.upper, smooth(self.guarded), smooth(self.planted));
         }
         if let Some((action, time)) = self.action {
             if let Some(clip) = moves.actions.get(&(self.stance, action)) {
@@ -1397,14 +1432,12 @@ impl Animator {
         if let Some((clip, time)) = reload.or(once) {
             let duration = clip.animation.duration();
             // Le tir part dès la première image : pas de fondu d'entrée, qui mangerait le recul.
-            let weight = smooth(((duration - time) / ACTION_FADE).min(1.0));
-            let mut over = pose.clone();
+            let entered = if self.eased && reload.is_none() { time / ACTION_FADE } else { 1.0 };
+            let weight = smooth(((duration - time) / ACTION_FADE).min(entered).min(1.0));
             // En marchant, les jambes gardent leur pas : la séquence entière les planterait au sol
             // pendant que le corps avance.
-            let walking = self.current.group.moves();
-            let mask: Vec<bool> = moves.upper.iter().zip(&clip.bones).map(|(u, b)| *b && (*u || !walking)).collect();
-            overlay(&mut over, &clip.sample(skeleton, time.min(duration)), &mask);
-            pose = animation::blend(&pose, &over, weight);
+            let over = clip.sample(skeleton, time.min(duration));
+            pose = cover(&pose, &over, &clip.bones, &moves.upper, weight, smooth(self.planted));
         }
         pose
     }
@@ -1430,6 +1463,27 @@ fn overlay(pose: &mut [NifTransform], over: &[NifTransform], mask: &[bool]) {
             *bone = *over;
         }
     }
+}
+
+/// Fond une pose vers une autre sur les os de `mask` : `weight` pour le haut du corps, et cette part-là
+/// multipliée par `legs` pour le bassin et les jambes.
+fn cover(pose: &[NifTransform], over: &[NifTransform], mask: &[bool], upper: &[bool], weight: f32, legs: f32) -> Vec<NifTransform> {
+    let part = |high: bool| {
+        let mut covered = pose.to_vec();
+        let mask: Vec<bool> = mask.iter().zip(upper).map(|(&on, &up)| on && up == high).collect();
+        overlay(&mut covered, over, &mask);
+        covered
+    };
+    let raised = animation::blend(pose, &part(true), weight);
+    if legs <= 0.0 {
+        return raised;
+    }
+    let mut lower: Vec<bool> = upper.iter().map(|up| !up).collect();
+    lower.iter_mut().zip(mask).for_each(|(low, &on)| *low &= on);
+    let stepped = animation::blend(pose, &part(false), weight * legs);
+    let mut mixed = raised;
+    overlay(&mut mixed, &stepped, &lower);
+    mixed
 }
 
 /// Où en est une lecture dans son cycle, de 0 à 1.
@@ -1588,6 +1642,35 @@ mod tests {
         assert_eq!(m.get(Build::Female, Group::Forward).unwrap().pace, 90.0);
         assert_eq!(m.get(Build::Female, Group::Left).unwrap().pace, 80.0);
         assert_eq!(m.get(Build::Child, Group::Backward).unwrap().animation.duration(), 4.0);
+    }
+
+    /// Une course coupée par un tir : les jambes passent du pas à la position de tir, au lieu d'y sauter.
+    #[test]
+    fn a_shot_does_not_plant_the_legs_at_once() {
+        let m = moves();
+        let mut animator = Animator::new(&m, Build::Male, 0.0);
+        (0..60).for_each(|_| { animator.step(&m, Build::Male, walking(354.0, 0.0), 1.0 / 60.0); });
+        assert_eq!(animator.planted, 0.0);
+        animator.strike(std::sync::Arc::new(clip(1.0, 0.0)));
+        assert!(animator.eased, "il abaisse l'arme qu'il portait en courant");
+        animator.step(&m, Build::Male, Motion::default(), 1.0 / 60.0);
+        assert!(animator.planted > 0.0 && animator.planted < 0.1);
+        (0..30).for_each(|_| { animator.step(&m, Build::Male, Motion::default(), 1.0 / 60.0); });
+        assert_eq!(animator.planted, 1.0);
+        // Debout, le recul part dès la première image, et une deuxième cartouche ne repasse pas par la visée.
+        animator.once = None;
+        animator.strike(std::sync::Arc::new(clip(1.0, 0.0)));
+        assert!(!animator.eased);
+        animator.handle(std::sync::Arc::new(clip(1.0, 0.0)));
+        assert!(!animator.eased);
+    }
+
+    #[test]
+    fn a_covering_pose_splits_between_body_and_legs() {
+        let at = |x: f32| NifTransform::from_quaternion([1.0, 0.0, 0.0, 0.0], [x, 0.0, 0.0], 1.0);
+        let mixed = cover(&[at(0.0); 3], &[at(10.0); 3], &[true, true, false], &[true, false, true], 1.0, 0.25);
+        let x: Vec<f32> = mixed.iter().map(|bone| bone.translation[0]).collect();
+        assert!((x[0] - 10.0).abs() < 1e-4 && (x[1] - 2.5).abs() < 1e-4 && x[2].abs() < 1e-4, "{x:?}");
     }
 
     #[test]

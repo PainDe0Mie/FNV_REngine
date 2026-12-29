@@ -9,8 +9,8 @@
 
 use super::*;
 
-/// À quelle distance du repère on y est, en unités : la largeur d'une main.
-const THERE: f32 = 8.0;
+/// À quelle distance du repère on y est, en unités : deux doigts.
+const NEARBY: f32 = 2.0;
 /// Un but de ronde est un poste quand le repère est sous les pieds de celui qui s'y arrête.
 const UNDERFOOT: f32 = 2.0 * ARRIVED;
 /// Jusqu'où finir à pied hors du plan de marche, comme pour s'asseoir.
@@ -57,6 +57,10 @@ impl Person {
     /// Il est à son poste et y fait ce qu'il doit.
     pub(super) fn standing_post(&self) -> Option<usize> {
         self.watch.filter(|w| matches!(w.stage, Stage::Standing(_))).map(|w| w.post)
+    }
+
+    pub(super) fn is_coming_to_post(&self) -> bool {
+        self.watch.is_some_and(|w| w.stage == Stage::Coming)
     }
 
     /// Il a fini, et n'attend que son geste pour partir.
@@ -182,12 +186,13 @@ impl Crowd {
             }
             // Le chemin s'est perdu, ou un mur l'en sépare.
             _ if far > OFF_PLAN => None,
-            Stage::Coming if far > THERE => {
+            Stage::Coming if far > NEARBY => {
                 person.step_off_plan(place.entry, pace, dt);
                 Some(stage)
             }
             Stage::Coming => {
                 person.ground = None;
+                person.drift = 0.0;
                 Some(Stage::Standing(self.sandbox_stay(number)))
             }
             Stage::Standing(left) => {
@@ -268,7 +273,7 @@ mod tests {
         assert!(crowd.head_for_post(0, 0, &nav) && crowd.posts[0].taken);
         assert_eq!(crowd.post_of(0), None);
         until(&mut crowd, &nav, 15.0, |c| c.post_of(0) == Some(77));
-        assert!(distance(crowd.people[0].position, [300.0, 0.0, 0.0]) <= THERE);
+        assert!(distance(crowd.people[0].position, [300.0, 0.0, 0.0]) <= NEARBY);
 
         // Son temps est passé, mais il a encore le balai en main.
         crowd.set_gesturing(0, true);

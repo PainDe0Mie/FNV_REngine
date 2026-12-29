@@ -1086,7 +1086,7 @@ pub fn parse_articulated(bytes: &[u8]) -> Result<Articulated, NifError> {
         hidden[bone] = idx.node_flags.get(&block).is_some_and(|flags| flags & 0x0001 != 0);
     }
     let sequences = idx.sequences.iter().map(|s| sequence_animation(&idx, &header, s)).collect();
-    let solids = collision_parts(&idx, true)
+    let solids = collision_parts(&idx, |_| true)
         .into_iter()
         .filter(|(_, mesh)| !mesh.is_empty())
         .map(|(node, mesh)| (rank.get(&node).copied(), mesh))
@@ -1375,6 +1375,8 @@ const MOTION_CHARACTER: u8 = 9;
 #[derive(Debug, Clone, Copy)]
 struct RigidBody {
     shape: i32,
+    /// La couche de collision du jeu : ce que le corps arrête, ou n'arrête pas.
+    layer: u8,
     local: NifTransform,
     /// `None` quand les champs de mouvement n'ont rien donné de plausible — à ne pas confondre
     /// avec un corps fixe, sous peine de mesurer ses propres replis.
@@ -2751,7 +2753,7 @@ fn index_blocks(c: &mut Cursor, header: &NifHeader) -> BlockIndex {
 ///
 /// Rend un corps par nœud porteur. `convex` y joint les boîtes et les coques convexes, que
 /// seules les pièces animées demandent (voir `BlockIndex::convex_shapes`).
-fn collision_parts(idx: &BlockIndex, convex: bool) -> Vec<(usize, CollisionMesh)> {
+fn collision_parts(idx: &BlockIndex, convex: impl Fn(&RigidBody) -> bool) -> Vec<(usize, CollisionMesh)> {
     /// Garde-fou contre un fichier qui se référencerait lui-même en boucle.
     const MAX_DEPTH: usize = 8;
 
@@ -2800,7 +2802,7 @@ fn collision_parts(idx: &BlockIndex, convex: bool) -> Vec<(usize, CollisionMesh)
         };
         let mut mesh = CollisionMesh { motion: rigid.motion, ..Default::default() };
         let at = NifTransform::combine(&world_transform(idx, node), &rigid.local);
-        gather(idx, rigid.shape, &at, 0, convex, &mut mesh);
+        gather(idx, rigid.shape, &at, 0, convex(&rigid), &mut mesh);
         parts.push((node, mesh));
     }
     parts
@@ -2808,8 +2810,14 @@ fn collision_parts(idx: &BlockIndex, convex: bool) -> Vec<(usize, CollisionMesh)
 
 /// La soupe du fichier entier, tous corps réunis : ce qui suffit à un objet qui ne se déforme pas.
 fn resolve_collision(idx: &BlockIndex) -> CollisionMesh {
+    /// Les couches du décor qui ne bouge pas : fixe, transparent, arbre, petit et transparent. Les autres sont
+    /// animées, libres, ou n'arrêtent personne — les fleurs et les cactus, dont la coque est convexe aussi.
+    const STILL: [u8; 4] = [1, 3, 10, 26];
+    // 1 192 modèles fixes n'ont que des coques convexes : les colonnes du Gomorrah, les banquettes des
+    // restaurants, les pupitres d'abri. On passait au travers.
+    let solid = |body: &RigidBody| STILL.contains(&body.layer) && !body.motion.is_some_and(|m| m.dynamic);
     let mut mesh = CollisionMesh::default();
-    for (_, part) in collision_parts(idx, false) {
+    for (_, part) in collision_parts(idx, solid) {
         mesh.extend(&part.vertices, &part.triangles, &NifTransform::identity());
         // Le régime du **premier** corps fait celui du fichier, qu'il ait apporté de la géométrie
         // ou non. Les objets à plusieurs corps existent, mais aucun ne mélange du décor fixe et
@@ -3715,9 +3723,10 @@ fn parse_rigid_body(c: &mut Cursor, type_name: &str, start: usize) -> Option<Rig
     };
 
     let shape = c.read_i32().ok()?;
+    let layer = c.read_u8().ok()?;
     let motion = parse_rigid_body_motion(c, start);
     if !translated {
-        return Some(RigidBody { shape, local: NifTransform::identity(), motion });
+        return Some(RigidBody { shape, layer, local: NifTransform::identity(), motion });
     }
 
     c.seek(start + RIGID_BODY_TRANSFORM).ok()?;
@@ -3734,11 +3743,12 @@ fn parse_rigid_body(c: &mut Cursor, type_name: &str, start: usize) -> Option<Rig
     // forme non déplacée qu'une rotation aberrante qui enverrait un mur à l'autre bout du monde.
     let norm: f32 = quaternion.iter().map(|v| v * v).sum();
     if !norm.is_finite() || (norm - 1.0).abs() > 0.05 {
-        return Some(RigidBody { shape, local: NifTransform::identity(), motion });
+        return Some(RigidBody { shape, layer, local: NifTransform::identity(), motion });
     }
 
     Some(RigidBody {
         shape,
+        layer,
         local: NifTransform {
             rotation: quaternion_matrix(quaternion),
             // La translation est en longueurs Havok comme les sommets, mais elle s'ajoute
@@ -5315,10 +5325,36 @@ fn trim_stray_collision(model: &mut NifModel) {
         return;
     }
 
-    let inside = |p: [f32; 3]| (0..3).all(|a| p[a] >= min[a] - margin && p[a] <= max[a] + margin);
+    // De proche en proche : ce qui touche un morceau gardé l'est aussi. Le décor découpé en plusieurs
+    // fichiers range toute sa coque dans un seul. Celui du terminal McCarran fait 800 unités et porte le sol
+    // des 5 000 du hall : à ne garder que les alentours, on perdait 659 de ses 1 097 triangles, et l'on
+    // tombait à travers le palier.
     let hull = &mut model.collision;
-    let kept = hull.vertices.iter().map(|&v| inside(v)).collect::<Vec<_>>();
-    hull.triangles.retain(|t| t.iter().any(|&i| kept.get(i as usize) == Some(&true)));
+    let reach = |t: &[u32; 3]| {
+        let corners = t.map(|i| hull.vertices[i as usize]);
+        let side = |pick: fn(f32, f32) -> f32| -> [f32; 3] { std::array::from_fn(|a| pick(pick(corners[0][a], corners[1][a]), corners[2][a])) };
+        (side(f32::min), side(f32::max))
+    };
+    let (mut low, mut high) = (min.map(|v| v - margin), max.map(|v| v + margin));
+    let mut waiting: Vec<_> = hull.triangles.iter().map(|t| (*t, reach(t))).collect();
+    let mut kept = Vec::with_capacity(waiting.len());
+    loop {
+        let before = kept.len();
+        waiting.retain(|&(triangle, (from, to))| {
+            let touches = (0..3).all(|a| to[a] >= low[a] && from[a] <= high[a]);
+            if touches {
+                kept.push(triangle);
+                for a in 0..3 {
+                    (low[a], high[a]) = (low[a].min(from[a]), high[a].max(to[a]));
+                }
+            }
+            !touches
+        });
+        if waiting.is_empty() || kept.len() == before {
+            break;
+        }
+    }
+    hull.triangles = kept;
 
     // Les sommets devenus orphelins partiraient sinon fausser la boîte englobante de la coque —
     // et c'est elle qui sert à vérifier que le décor solide épouse le décor visible.
@@ -6383,6 +6419,24 @@ mod tests {
 
         let mat = &parse(&nif).expect("doit parser").submeshes[0].material;
         assert_eq!(mat.blend, BlendMode::Alpha);
+    }
+
+    /// Un morceau planté au loin est jeté ; un sol qui touche la coque est gardé, si loin qu'il aille.
+    #[test]
+    fn the_hull_keeps_what_touches_the_model() {
+        let mut hull = CollisionMesh::default();
+        let mut slab = |x: f32| {
+            let base = hull.vertices.len() as u32;
+            hull.vertices.extend([[x, 0.0, 0.0], [x + 300.0, 0.0, 0.0], [x, 300.0, 0.0]]);
+            hull.triangles.push([base, base + 1, base + 2]);
+        };
+        // Du plus loin au plus près : l'ordre du fichier ne doit rien y changer.
+        [9000.0, 900.0, 600.0, 300.0, 0.0].into_iter().for_each(&mut slab);
+        let shown = NifSubMesh { positions: vec![[0.0; 3], [200.0, 200.0, 0.0]], ..Default::default() };
+        let mut model = NifModel { collision: hull, submeshes: vec![shown], ..Default::default() };
+        trim_stray_collision(&mut model);
+        assert_eq!((model.collision.triangles.len(), model.collision.vertices.len()), (4, 12));
+        assert!(model.collision.vertices.iter().all(|v| v[0] <= 1200.0));
     }
 
     /// La géométrie sous un `RootCollisionNode` ne doit jamais être affichée.

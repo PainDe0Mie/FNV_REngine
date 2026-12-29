@@ -183,7 +183,7 @@ impl Crowd {
         let who = &self.people[number];
         let to = who.position;
         let distance = apart(to, [from[0], from[1]]);
-        if distance < 1e-4 || dt <= 0.0 || !who.is_solid() || who.sitting.is_some() || solid.body_count() == 0 {
+        if distance < 1e-4 || dt <= 0.0 || !who.is_solid() || who.sitting.is_some() || who.is_off_plan() || solid.body_count() == 0 {
             return;
         }
         let bulk = self.bulk(who);

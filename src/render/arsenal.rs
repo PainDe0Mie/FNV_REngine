@@ -185,7 +185,7 @@ impl Cast {
         let clip = drawn.kit.attacks.get(drawn.blows % drawn.kit.attacks.len().max(1))?.clone();
         drawn.blows += 1;
         let swing = Swing { hit: clip.hit(), duration: clip.animation.duration() };
-        self.animators.get_mut(person)?.0.perform(clip);
+        self.animators.get_mut(person)?.0.strike(clip);
         Some(swing)
     }
 
@@ -243,7 +243,7 @@ impl Cast {
         let person = self.resident(reference)?;
         let clip = which(&self.drawn.get(&person)?.kit)?;
         let time = clip.reload_time(more);
-        self.animators.get_mut(person)?.0.perform(clip);
+        self.animators.get_mut(person)?.0.handle(clip);
         Some(time)
     }
 

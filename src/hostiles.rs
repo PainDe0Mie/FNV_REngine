@@ -60,6 +60,8 @@ const DEFAULT_RANGE: f32 = 3_000.0;
 const AIMING: f32 = 0.8;
 /// Entre deux morsures ou deux coups de poing.
 const MELEE_INTERVAL: f32 = 1.5;
+/// Et avant le premier coup, pour qui arrive en courant.
+const SETTLED: f32 = 0.35;
 /// De combien l'allonge d'un coup déjà lancé dépasse celle qui l'a décidé : la cible doit vraiment
 /// reculer pour l'esquiver.
 const LUNGE: f32 = 1.25;
@@ -316,6 +318,9 @@ impl App {
                     && let Some(cast) = self.scene.cast_here()
                 {
                     cast.hunt(actor, None);
+                    // Le temps de finir sa foulée et d'épauler : on ne tire pas dans l'image où l'on s'arrête.
+                    let wait = self.hostiles.cooldowns.entry(actor).or_default();
+                    *wait = wait.max(SETTLED);
                 }
                 let span = attack.ranged.then_some(Reach { near: attack.near, far: attack.reach });
                 let loaded = !attack.ranged || self.tick_magazine(actor, attack.weapon, dt);

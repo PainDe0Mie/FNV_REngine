@@ -28,19 +28,21 @@ mod posts;
 #[cfg(test)]
 mod walls;
 
-/// Rayon d'entrée en scène, en unités du jeu — une trentaine de mètres.
+/// Rayon d'entrée en scène, en unités du jeu — soixante-dix mètres.
 ///
-/// Au-delà, la poitrine qui se soulève ne couvre plus un pixel. C'est aussi, à peu près, la
-/// distance à laquelle le jeu d'origine laisse engager une conversation.
-pub const STAGE_RADIUS: f32 = 2048.0;
+/// Au-delà de 2 048, la poitrine qui se soulève ne couvre plus un pixel, et l'on s'est longtemps arrêté là.
+/// Mais les jambes de qui marche, si : à Goodsprings, trois habitants étaient animés et huit autres
+/// glissaient, debout et raides. Dehors, le nombre reste petit, et c'est [`STAGE_SIZE`] qui borne le coût :
+/// 7,0 ms par image avant comme après.
+pub const STAGE_RADIUS: f32 = 5120.0;
 
 /// Nombre maximal d'habitants animés en même temps.
 ///
 /// Il borne à la fois le téléversement par image et le nombre d'emplacements de rendu réservés au
 /// chargement. Il a longtemps valu douze, et c'était trop peu : le Vikki and Vance de Primm en
-/// rassemble dix-neuf dans une salle, et ceux d'au-delà restaient des statues bras ballants à
+/// rassemble dix-neuf dans une salle, le Gomorrah trente-sept, et ceux d'au-delà restaient des statues bras ballants à
 /// quelques mètres du joueur.
-pub const STAGE_SIZE: usize = 24;
+pub const STAGE_SIZE: usize = 32;
 
 /// Marge de sortie : un habitant déjà en scène y reste jusqu'à un rayon un peu plus large.
 ///
@@ -95,6 +97,22 @@ const CORNERING: f32 = 1.5;
 /// Le temps pour atteindre l'allure de marche depuis l'arrêt, en secondes. Le corps passe du repos
 /// au pas en un quart de seconde : à pleine vitesse dès la première image, les pieds glissaient.
 const PICKUP: f32 = 0.45;
+/// À moins de cela d'un siège ou du plan de marche, on y est.
+const THERE: f32 = 1.5;
+/// Un écart de cap que personne ne voit.
+const ALIGNED: f32 = 0.05;
+/// En deçà, on fait un pas de côté au lieu de se tourner.
+const SIDESTEP: f32 = 10.0;
+/// Le temps, en secondes, au bout duquel on s'assoit même mal placé.
+const LATE: f32 = 6.0;
+/// Deux sols plus éloignés que cela en hauteur sont deux étages.
+const SAME_LEVEL: f32 = 64.0;
+/// À quelle allure on descend sur le plan de marche quand on a été posé au-dessus, en unités par seconde.
+const LEVELLING: f32 = 40.0;
+/// À moins de cela du bord du plan de marche, un premier pas en sortirait.
+const MARGIN: f32 = 8.0;
+/// Pendant ce temps après l'arrivée du joueur, ce qu'un script installe l'était déjà.
+const SETTLING: f32 = 0.5;
 
 /// À quelle distance deux personnes se parlent, en unités : deux mètres (`fAIMinGreetingDistance`).
 pub const TALKING: f32 = 150.0;
@@ -364,6 +382,8 @@ pub struct Person {
     /// L'écart entre son pas et son regard, en radians, la gauche en plus : nul quand il marche droit
     /// devant lui.
     pub drift: f32,
+    /// Le cap sur lequel il finit son élan, une fois arrêté : voir [`Person::coast`].
+    course: Option<f32>,
     /// Il s'est arrêté pour parler à quelqu'un.
     meeting: Option<Meeting>,
     /// Le repère où il se tient, ou celui où il va.
@@ -381,6 +401,12 @@ pub struct Person {
     /// Depuis combien de temps il bute sur quelqu'un, et pour combien de temps il passe outre.
     jam: f32,
     forcing: f32,
+    /// Depuis combien de temps il finit de gagner son siège, hors du plan de marche.
+    approach: f32,
+    /// Un script l'a envoyé s'asseoir là : il y restera.
+    told: bool,
+    /// Vers où il regardait avant qu'on lui parle, s'il n'a rien d'autre à faire qu'y rester.
+    back: Option<f32>,
 }
 
 impl Person {
@@ -418,6 +444,7 @@ impl Person {
             hunt_pace: 0.0,
             drive: footwork::Drive::default(),
             drift: 0.0,
+            course: None,
             meeting: None,
             watch: None,
             halted: false,
@@ -427,6 +454,28 @@ impl Person {
             rising: false,
             jam: 0.0,
             forcing: 0.0,
+            approach: 0.0,
+            told: false,
+            back: None,
+        }
+    }
+
+    /// Il fait ses derniers pas hors du plan de marche, vers un siège ou un repère, ou en revient.
+    fn is_off_plan(&self) -> bool {
+        self.rejoin.is_some() || self.at >= self.path.len() && self.goes_on()
+    }
+
+    /// Le bout de son chemin n'est pas celui de sa route : un siège ou un repère l'attend plus loin.
+    fn goes_on(&self) -> bool {
+        self.heading_to.is_some() || self.is_coming_to_post()
+    }
+
+    /// Retient vers où il regarde, s'il n'est là que pour s'y tenir : un barman se retourne vers ses
+    /// clients quand on a fini de lui parler.
+    fn remember_facing(&mut self) {
+        let posted = matches!(self.errand, Errand::Still) && self.path.is_empty() && self.hunting.is_none();
+        if posted && self.sitting.is_none() && self.back.is_none() {
+            self.back = Some(self.yaw);
         }
     }
 
@@ -559,9 +608,20 @@ impl Person {
 
     /// Avance d'un pas de temps à l'allure donnée, et dit s'il a bougé.
     fn walk(&mut self, nav: &Navigation, pace: f32, dt: f32) -> bool {
+        self.drift = 0.0;
         if self.wait > 0.0 {
             self.wait -= dt;
             self.speed = 0.0;
+            return false;
+        }
+        if !matches!(self.errand, Errand::Still) || !self.path.is_empty() {
+            self.back = None;
+        }
+        if let Some(yaw) = self.back {
+            self.speed = 0.0;
+            if self.turn_to(yaw, dt).abs() < ALIGNED {
+                self.back = None;
+            }
             return false;
         }
         if self.at >= self.path.len() && !self.set_out(nav) {
@@ -597,7 +657,9 @@ impl Person {
         // Tant qu'il n'est pas à peu près face à son but, il tourne sur place : avancer de côté
         // ferait glisser un personnage qui marche droit devant lui.
         let want = to[0].atan2(to[1]);
-        let left = if self.at + 1 == self.path.len() { far - ARRIVED } else { f32::INFINITY };
+        // Vers un siège ou un repère, le bout du plan n'est pas l'arrivée : il finit dans la même foulée.
+        let last = self.at + 1 == self.path.len() && !self.goes_on();
+        let left = if last { far - ARRIVED } else { f32::INFINITY };
         let Some(step) = self.gait(want, pace, left, dt) else { return true };
         let step = step.min(far);
         let toward = |yaw: f32| {
@@ -620,7 +682,10 @@ impl Person {
         match step {
             Some((triangle, next)) => {
                 self.ground = Some(triangle);
-                self.position = next;
+                // Posé un peu au-dessus du plan, il y descend en marchant, pas d'un coup.
+                let rise = (1.5 * (next[0] - self.position[0]).hypot(next[1] - self.position[1])).max(LEVELLING * dt);
+                let height = self.position[2] + (next[2] - self.position[2]).clamp(-rise, rise);
+                self.position = [next[0], next[1], height];
             }
             // Le virage pris en marchant l'emmenait au bord du plan : il finit de tourner sur place.
             None if (want - self.yaw).sin().abs() > 0.1 => self.speed = 0.0,
@@ -651,8 +716,31 @@ impl Person {
             self.walk(nav, pace, dt);
             return;
         }
-        self.speed = 0.0;
+        self.coast(nav, dt);
         self.turn_to(to[0].atan2(to[1]), dt);
+    }
+
+    /// Finit son pas quand on l'arrête en marche : on ne se fige pas une jambe en l'air. Il garde son cap,
+    /// même s'il se tourne déjà vers quelqu'un. Un marcheur s'arrête en huit unités, un coureur en
+    /// soixante-dix : à 354 unités par seconde, il se plantait d'une image à l'autre.
+    fn coast(&mut self, nav: &Navigation, dt: f32) {
+        /// Ce qu'il perd d'allure par seconde, ce qui s'y ajoute selon l'élan, et l'allure sous laquelle il
+        /// est arrêté.
+        const LOSS: f32 = 300.0;
+        const HASTE: f32 = 2.5;
+        const HALT: f32 = 12.0;
+        let course = *self.course.get_or_insert(self.yaw - self.drift);
+        self.drift = (self.yaw - course + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
+        self.speed = (self.speed - (LOSS + HASTE * self.speed) * dt).max(0.0);
+        let (sin, cos) = course.sin_cos();
+        let step = self.speed * dt;
+        let next = [self.position[0] + sin * step, self.position[1] + cos * step, self.position[2]];
+        match self.ground.and_then(|from| nav.step(from, next)) {
+            Some((triangle, height)) if self.speed > HALT => {
+                (self.ground, self.position) = (Some(triangle), [next[0], next[1], height]);
+            }
+            _ => (self.speed, self.drift, self.course) = (0.0, 0.0, None),
+        }
     }
 
     /// Prend congé, et retourne où il allait.
@@ -671,7 +759,7 @@ impl Person {
         self.path.clear();
         self.at = 0;
         if self.ground.is_none() {
-            self.ground = nav.locate(self.position);
+            self.ground = floor_under(nav, self.position);
         }
         let Some(_) = self.ground else {
             self.errand = Errand::Still;
@@ -717,17 +805,31 @@ impl Person {
         }
     }
 
-    /// Quelques pas en ligne droite, hors du plan de marche.
+    /// Quelques pas en ligne droite, hors du plan de marche. Les tout derniers se font sans se tourner :
+    /// personne ne fait demi-tour pour un pied.
     fn step_off_plan(&mut self, target: [f32; 3], pace: f32, dt: f32) {
         let to = [target[0] - self.position[0], target[1] - self.position[1]];
         let far = to[0].hypot(to[1]);
         self.wait = 0.0;
-        let Some(step) = self.gait(to[0].atan2(to[1]), pace, far - ARRIVED, dt) else { return };
+        if far < 1e-3 {
+            return;
+        }
+        let want = to[0].atan2(to[1]);
+        let step = if far <= SIDESTEP {
+            self.drift = (self.yaw - want + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
+            self.speed = 0.4 * pace * self.stride;
+            self.speed * dt
+        } else {
+            self.drift = 0.0;
+            let Some(step) = self.gait(want, pace, far, dt) else { return };
+            step
+        };
         let step = step.min(far);
-        let (sin, cos) = self.yaw.sin_cos();
+        // De près, droit au but : à suivre son nez, il passerait à côté.
+        let (x, y) = if far <= ARRIVED { (to[0] / far, to[1] / far) } else { self.yaw.sin_cos() };
         self.position = [
-            self.position[0] + sin * step,
-            self.position[1] + cos * step,
+            self.position[0] + x * step,
+            self.position[1] + y * step,
             self.position[2] + (target[2] - self.position[2]) * step / far,
         ];
     }
@@ -737,6 +839,9 @@ impl Person {
         self.halted = true;
         self.path.clear();
         self.at = 0;
+        if self.goes_on() {
+            return;
+        }
         self.speed = 0.0;
         // De deux à six secondes, selon l'habitant : une foule qui repart toute en même temps se
         // voit autant qu'une foule qui respire à l'unisson.
@@ -815,6 +920,7 @@ impl Crowd {
             }
             (0, _) => false,
             (furniture, Some(sitting)) if self.seats[sitting.seat].furniture == furniture => false,
+            (furniture, None) if person.told && person.heading_to.is_some_and(|seat| self.seats[seat].furniture == furniture) => false,
             (furniture, _) => {
                 let position = person.position;
                 let Some(seat) = self
@@ -828,7 +934,20 @@ impl Crowd {
                     return false;
                 };
                 self.release(number);
+                // Il est devant : il finit d'y aller. De plus loin, le script l'y pose, comme il l'entend.
+                let near = distance(self.seats[seat].entry, position) <= ARRIVED * 4.0;
+                if near && self.clock > SETTLING && self.seats[seat].kind != SeatKind::Cross {
+                    self.seats[seat].taken = true;
+                    let person = &mut self.people[number];
+                    (person.path, person.at) = (Vec::new(), 0);
+                    (person.heading_to, person.told) = (Some(seat), true);
+                    return true;
+                }
                 self.sit_down(number, seat, f32::INFINITY);
+                // On le découvre en arrivant : il y est depuis longtemps.
+                if let Some(sitting) = self.people[number].sitting.as_mut().filter(|_| self.clock <= SETTLING) {
+                    sitting.stage = SitStage::Seated;
+                }
                 true
             }
         }
@@ -843,6 +962,7 @@ impl Crowd {
             }
         }
         person.sitting = None;
+        (person.approach, person.told) = (0.0, false);
         if let Some(watch) = person.watch.take() {
             self.posts[watch.post].taken = false;
         }
@@ -860,6 +980,8 @@ impl Crowd {
         person.at = 0;
         person.speed = 0.0;
         person.heading_to = None;
+        person.drift = 0.0;
+        (person.approach, person.told, person.back) = (0.0, false, None);
         person.sitting = Some(Sitting { seat, stage: SitStage::Entering, time: 0.0, stay });
     }
 
@@ -943,7 +1065,12 @@ impl Crowd {
             self.already_at(number, posts[(roll >> 8) % posts.len()]);
             return;
         }
-        let Some(seat) = nearest else { return };
+        let Some(seat) = nearest else {
+            // Ni siège ni repère : il est là, à souffler. Tous se mettaient en marche à l'image où l'on entrait.
+            let person = &mut self.people[number];
+            person.wait = person.wait.max(1.0 + person.phase * 8.0);
+            return;
+        };
         let stay = match habit {
             Habit::Sleep => ALL_NIGHT,
             _ => 30.0 + (shuffle(person.seed ^ 0x57A7) % 9000) as f32 / 100.0,
@@ -1019,10 +1146,22 @@ impl Crowd {
     /// est occupé à cela, et qu'il ne doit donc pas suivre son chemin ordinaire.
     fn stride(&mut self, number: usize, nav: &Navigation, pace: f32, dt: f32) -> bool {
         let person = &mut self.people[number];
-        // Il vient de se lever, au bord du plan de marche ou hors de lui : on cherche une fois par
-        // où le regagner franchement, sans quoi son premier pas retomberait dans le trou.
+        // Hors du plan de marche ou à son bord, parce qu'il vient de se lever ou qu'on l'a posé là : on cherche
+        // une fois par où le regagner franchement, sans quoi son premier pas retomberait dans le trou.
         if person.sitting.is_none() && person.heading_to.is_none() && person.ground.is_none() && person.rejoin.is_none() {
-            person.rejoin = foothold(nav, person.position, person.yaw);
+            person.ground = open_floor(nav, person.position);
+            if person.ground.is_none() {
+                // Il n'a nulle part où aller : le barman reste derrière son comptoir, face à la salle.
+                if matches!(person.errand, Errand::Still) && person.meeting.is_none() {
+                    return false;
+                }
+                if person.wait > 0.0 {
+                    person.wait -= dt;
+                    person.speed = 0.0;
+                    return true;
+                }
+                person.rejoin = foothold(nav, person.position, person.yaw);
+            }
         }
         let target = match (person.heading_to, person.rejoin) {
             (Some(seat), _) if person.at >= person.path.len() => self.seats[seat].entry,
@@ -1033,31 +1172,41 @@ impl Crowd {
         let to = [target[0] - person.position[0], target[1] - person.position[1]];
         let far = (to[0] * to[0] + to[1] * to[1]).sqrt();
 
-        if far <= ARRIVED {
-            match person.heading_to {
-                Some(seat) => {
-                    // Assis de vingt secondes à une minute, selon l'habitant. Un repas dure deux
-                    // fois plus, et une nuit jusqu'au matin.
-                    let short = 20.0 + (shuffle(person.seed) % 4000) as f32 / 100.0;
-                    let stay = match person.errand {
-                        Errand::Sandbox { habit: Habit::Sleep, .. } => ALL_NIGHT,
-                        Errand::Sandbox { habit: Habit::Eat, .. } => short * 2.0,
-                        _ => short,
-                    };
-                    self.sit_down(number, seat, stay);
-                }
-                None => {
-                    person.rejoin = None;
-                    person.ground = nav.locate(target);
-                    person.position[2] = target[2];
-                    person.speed = 0.0;
-                    person.wait = 1.0 + person.phase * 2.0;
-                }
+        if let Some(seat) = person.heading_to {
+            person.approach += dt;
+            // Au repère, il se met d'abord dos au siège : la séquence part de là. Que quelque chose l'en
+            // empêche, et il s'assoit tout de même au bout d'un moment.
+            let ready = far <= THERE && {
+                person.speed = 0.0;
+                person.drift = 0.0;
+                person.turn_to(self.seats[seat].yaw, dt).abs() < ALIGNED
+            };
+            if ready || person.approach > LATE && far <= ARRIVED {
+                // Assis de vingt secondes à une minute, selon l'habitant. Un repas dure deux
+                // fois plus, et une nuit jusqu'au matin.
+                let short = 20.0 + (shuffle(person.seed) % 4000) as f32 / 100.0;
+                let stay = match person.errand {
+                    _ if person.told => f32::INFINITY,
+                    Errand::Sandbox { habit: Habit::Sleep, .. } => ALL_NIGHT,
+                    Errand::Sandbox { habit: Habit::Eat, .. } => short * 2.0,
+                    _ => short,
+                };
+                self.sit_down(number, seat, stay);
+                return true;
             }
+            if far <= THERE {
+                return true;
+            }
+        } else if far <= THERE {
+            person.rejoin = None;
+            person.ground = floor_under(nav, target);
+            person.speed = 0.0;
+            person.drift = 0.0;
+            person.wait = 0.2;
             return true;
         }
         // Trop loin pour quelques pas hors du plan : on renonce plutôt que de traverser un mur.
-        if far > ARRIVED * (FOOTHOLD_STEPS as f32 + 3.0) {
+        if far > ARRIVED * (FOOTHOLD_STEPS as f32 + 3.0) || person.approach > 2.0 * LATE {
             person.rejoin = None;
             self.release(number);
             return false;
@@ -1084,9 +1233,10 @@ impl Crowd {
         who.hunting = goal;
         who.hunt_pace = pace;
         who.drive.stop_facing();
-        who.drift = 0.0;
-        if goal.is_none() {
-            who.speed = 0.0;
+        if goal.is_some() {
+            (who.drift, who.course) = (0.0, None);
+        } else if who.speed > 0.0 && who.course.is_none() {
+            who.course = Some(who.yaw - who.drift);
         }
         true
     }
@@ -1205,6 +1355,7 @@ impl Crowd {
         let Some(person) = self.people.iter_mut().find(|p| p.reference == reference && reference != 0) else {
             return false;
         };
+        person.remember_facing();
         let to = [point[0] - person.position[0], point[1] - person.position[1]];
         person.turn_to(to[0].atan2(to[1]), dt).abs() <= FACING
     }
@@ -1219,6 +1370,7 @@ impl Crowd {
         match &mut who.meeting {
             Some(meeting) if meeting.with == with => (meeting.at, meeting.left) = (at, LAPSED),
             _ => {
+                who.remember_facing();
                 let goal = who.path.get(who.at..).and_then(|rest| rest.last().copied());
                 let comes = comes && who.sitting.is_none() && to[0].hypot(to[1]) > TALKING;
                 if comes {
@@ -1482,6 +1634,10 @@ impl Crowd {
             person.pursue(nav, goal, dt);
             return;
         }
+        // On vient de l'arrêter en pleine poursuite.
+        if self.people[number].course.is_some() && self.people[number].meeting.is_none() {
+            return self.people[number].coast(nav, dt);
+        }
         if self.people[number].meeting.is_some() {
             // Celui qui se déplace regagne d'abord le plan de marche, s'il était contre un meuble.
             let person = &self.people[number];
@@ -1552,6 +1708,21 @@ impl Crowd {
 /// Sert à enchaîner les tirages d'un même habitant : la graine du prochain but est le brassage de
 /// celle du précédent, donc la promenade est la même à chaque exécution.
 /// La distance au sol entre deux points.
+/// Le triangle du plan de marche sous ce point, si c'est bien le sol où l'on se tient. Derrière un comptoir
+/// de l'Atomic Wrangler, le seul à l'aplomb est celui de l'étage : on y montait de 320 unités d'un coup.
+fn floor_under(nav: &Navigation, point: [f32; 3]) -> Option<u32> {
+    let triangle = nav.locate(point)?;
+    let (_, height) = nav.step(triangle, point)?;
+    ((height - point[2]).abs() <= SAME_LEVEL).then_some(triangle)
+}
+
+/// Le même, à une main du bord au moins.
+fn open_floor(nav: &Navigation, point: [f32; 3]) -> Option<u32> {
+    let around = [(MARGIN, 0.0), (-MARGIN, 0.0), (0.0, MARGIN), (0.0, -MARGIN)];
+    let clear = around.into_iter().all(|(x, y)| floor_under(nav, [point[0] + x, point[1] + y, point[2]]).is_some());
+    floor_under(nav, point).filter(|_| clear)
+}
+
 /// Un point franchement praticable près de `around` : on cherche d'abord derrière (à l'opposé de
 /// `yaw`, le dos au siège), puis sur les côtés, puis devant, de plus en plus loin, et l'on retient
 /// le point situé un pas au-delà du bord trouvé — un point sur le bord même laisserait le premier
@@ -1559,7 +1730,7 @@ impl Crowd {
 pub(crate) fn foothold(nav: &Navigation, around: [f32; 3], yaw: f32) -> Option<[f32; 3]> {
     let (sin, cos) = yaw.sin_cos();
     let ground = |point: [f32; 3]| {
-        let triangle = nav.locate(point)?;
+        let triangle = floor_under(nav, point)?;
         nav.step(triangle, point).map(|(_, height)| [point[0], point[1], height])
     };
     (0..=FOOTHOLD_STEPS).find_map(|step| {
@@ -1800,6 +1971,108 @@ mod tests {
         }
         assert!((who.yaw - 1.0).abs() < 0.05);
         assert!(who.gait(1.0 + 2.5, 85.0, f32::INFINITY, dt).is_none() && who.speed == 0.0);
+    }
+
+    /// Un sol carré de `half` unités de demi-côté, à cette hauteur.
+    fn storey(half: f32, height: f32) -> crate::formats::esm::NavMesh {
+        use crate::formats::esm::{NavMesh, NavTriangle};
+        NavMesh {
+            cell: 1, worldspace: 0, grid: None,
+            vertices: [[-half, -half], [half, -half], [half, half], [-half, half]].map(|[x, y]| [x, y, height]).to_vec(),
+            triangles: vec![
+                NavTriangle { corners: [0, 1, 2], neighbours: [-1, -1, 1] },
+                NavTriangle { corners: [0, 2, 3], neighbours: [0, -1, -1] },
+            ],
+        }
+    }
+
+    const FRAME: f32 = 1.0 / 60.0;
+
+    /// Le plus grand bond et la plus grande volte d'une image à l'autre, en `seconds` secondes.
+    fn jolts(crowd: &mut Crowd, nav: &Navigation, seconds: f32) -> (f32, f32) {
+        let mut worst = (0.0f32, 0.0f32);
+        for _ in 0..(seconds / FRAME) as usize {
+            let before = (crowd.people[0].position, crowd.people[0].yaw);
+            crowd.stir(nav, [0.0; 3], 12.0, 85.0, FRAME);
+            let who = &crowd.people[0];
+            let leap = (0..3).map(|a| (who.position[a] - before.0[a]).powi(2)).sum::<f32>().sqrt();
+            worst = (worst.0.max(leap), worst.1.max((who.yaw - before.1).abs()));
+        }
+        worst
+    }
+
+    /// Le barman de l'Atomic Wrangler : derrière son comptoir, le seul sol à l'aplomb est celui de l'étage.
+    /// Il y montait de 320 unités, ou tournait le dos à la salle pour regagner le plan de marche.
+    #[test]
+    fn a_barman_stays_behind_the_counter() {
+        let nav = Navigation::build(&[&storey(300.0, 320.0)]);
+        let mut crowd = Crowd::new(vec![Person::new([0.0; 3], 1.2, 1.0, 0, 1)]);
+        assert_eq!(jolts(&mut crowd, &nav, 20.0), (0.0, 0.0));
+        assert_eq!((crowd.people[0].position, crowd.people[0].yaw), ([0.0; 3], 1.2));
+        assert!(floor_under(&nav, [0.0; 3]).is_none() && floor_under(&nav, [0.0, 0.0, 310.0]).is_some());
+    }
+
+    /// Il marche jusqu'au repère, se met dos au siège, puis s'assoit : jamais d'un bond.
+    #[test]
+    fn one_walks_to_a_seat_and_turns_before_sitting() {
+        let nav = Navigation::build(&[&storey(900.0, 0.0)]);
+        let mut crowd = Crowd::new(vec![Person::new([0.0; 3], 0.0, 1.0, 0, 1)]);
+        crowd.people[0].reference = 7;
+        crowd.people[0].errand = Errand::Sandbox { home: [0.0; 3], radius: 800.0, habit: Habit::Eat };
+        let settle = SeatKind::ALL.into_iter().map(|kind| (kind, (1.0, 1.0))).collect();
+        crowd.set_seats(vec![Seat { furniture: 9, entry: [0.0, 200.0, 0.0], yaw: 3.0, kind: SeatKind::Forward, taken: false }], settle);
+        // Passé l'arrivée dans le lieu, où l'on trouve chacun déjà à sa place.
+        crowd.hour = 12.0;
+        let mut leap = (0.0f32, 0.0f32);
+        let mut time = 0.0;
+        while crowd.people[0].sitting.is_none() {
+            let jolt = jolts(&mut crowd, &nav, FRAME * 1.5);
+            leap = (leap.0.max(jolt.0), leap.1.max(jolt.1));
+            time += FRAME;
+            assert!(time < 60.0, "debout en {:?}", crowd.people[0].position);
+        }
+        assert!(leap.0 < 2.0 && leap.1 < 0.15, "{leap:?}");
+        assert!(time > 2.0, "assis sans avoir marché");
+    }
+
+    /// Un poursuivant qu'on arrête finit sa foulée sur sa lancée, même en se tournant vers sa cible.
+    #[test]
+    fn a_runner_does_not_stop_dead() {
+        let nav = Navigation::build(&[&storey(5000.0, 0.0)]);
+        let mut crowd = Crowd::new(vec![Person::new([0.0; 3], 0.0, 1.0, 0, 1)]);
+        crowd.people[0].reference = 7;
+        crowd.hunt(7, Some([0.0, 4000.0, 0.0]), 354.0);
+        (0..120).for_each(|_| { crowd.stir(&nav, [0.0; 3], 12.0, 85.0, FRAME); });
+        let from = crowd.people[0].position;
+        assert!(crowd.people[0].speed > 340.0);
+        let mut frames = 0;
+        while crowd.people[0].speed > 0.0 {
+            crowd.hunt(7, None, 354.0);
+            crowd.face(7, [4000.0, from[1], 0.0], FRAME);
+            let before = crowd.people[0].speed;
+            crowd.stir(&nav, [0.0; 3], 12.0, 85.0, FRAME);
+            assert!(before - crowd.people[0].speed < 25.0, "de {before} à {}", crowd.people[0].speed);
+            frames += 1;
+            assert!(frames < 60, "il glisse encore");
+        }
+        let at = crowd.people[0].position;
+        assert!(at[0].abs() < 1.0 && (40.0..100.0).contains(&(at[1] - from[1])), "arrêté en {at:?}, parti de {from:?}");
+        assert_eq!((crowd.people[0].drift, crowd.people[0].course), (0.0, None));
+    }
+
+    /// Celui qu'on a dérangé se remet face à la salle.
+    #[test]
+    fn one_turns_back_after_a_talk() {
+        let nav = Navigation::build(&[&storey(900.0, 0.0)]);
+        let mut crowd = Crowd::new(vec![Person::new([0.0; 3], 0.5, 1.0, 0, 1)]);
+        crowd.people[0].reference = 7;
+        for _ in 0..120 {
+            crowd.meet(7, 8, [0.0, -80.0, 0.0], false, &nav);
+            crowd.stir(&nav, [0.0; 3], 12.0, 85.0, FRAME);
+        }
+        assert!((crowd.people[0].yaw - 0.5).cos() < 0.0, "il regarde qui lui parle");
+        jolts(&mut crowd, &nav, 12.0);
+        assert!((crowd.people[0].yaw - 0.5).cos() > 0.99, "cap {}", crowd.people[0].yaw);
     }
 
     #[test]

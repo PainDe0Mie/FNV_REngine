@@ -565,6 +565,8 @@ struct Frame {
     panes: array<vec4<f32>, 26>,
     // rgb = lueur du couchant, w = clarté du ciel rapportée à l'ambiance
     dusk: vec4<f32>,
+    // La porte ouverte, relativement à l'œil, voir `render::doorway`
+    door: array<vec4<f32>, 4>,
 };
 @group(0) @binding(0) var<uniform> frame: Frame;
 
@@ -1380,12 +1382,21 @@ fn beyond_opening(clip: vec4<f32>, flags: u32) {
     if (frame.opening.x >= 0.0) { return; }
     let opening = textureLoad(t_opening, vec2<i32>(clip.xy), 0);
     if (clip.z <= opening) { discard; }
-    if ((flags & (FLAG_SHELL | FLAG_SKIN)) == FLAG_SHELL) {
+    // La façade d'où l'on sort par une porte tombe juste : seul son mur est de trop, voir `walled_up`.
+    if ((flags & (FLAG_SHELL | FLAG_SKIN)) == FLAG_SHELL && frame.door[2].x <= 0.0) {
         let nf = frame.view_params.xy;
         let pane = nf.x * nf.y / (nf.y - opening * (nf.y - nf.x));
         let here = nf.x * nf.y / (nf.y - clip.z * (nf.y - nf.x));
         if (here < pane + SHELL_MARGIN) { discard; }
     }
+}
+
+// Le mur où s'ouvre la porte d'en face, vu par la nôtre : elles n'ont pas la même taille, et il en
+// boucherait les bords. Les personnages, eux, restent entiers.
+fn walled_up(world: vec3<f32>, normal: vec3<f32>, flags: u32) -> bool {
+    if (frame.opening.x >= 0.0 || frame.door[2].x <= 0.0 || (flags & FLAG_SKIN) != 0u) { return false; }
+    let past = -(frame.door[0].w + dot(world.xy - frame.camera_pos.xy, frame.door[0].xy));
+    return past < frame.door[2].w && abs(dot(normal.xy, frame.door[0].xy)) > 0.7 * length(normal);
 }
 
 fn shade_model(in: VertexOutput) -> SceneOutput {
@@ -1406,6 +1417,7 @@ fn shade_model(in: VertexOutput) -> SceneOutput {
     let ny = dpdy(in.world_normal);
 
     beyond_opening(in.clip_position, in.flags);
+    if (walled_up(in.world_position, in.world_normal, in.flags)) { discard; }
 
     var lod_fade = in.lod_fade;
     if (lod_fade > 1.0) {
@@ -1930,7 +1942,7 @@ pub fn traced_model_shader() -> String {
 /// La lumière indirecte par rayons. Voir `render::gather`.
 pub fn gather_shader() -> String {
     format!(
-        "{RAY_EXTENSIONS}{}{}const SUN_GAIN: f32 = {SUN_GAIN};\nconst BRIGHTEST: f32 = {:?};\n{GLOW_AND_LAMPS}{POST_PRELUDE}{}\n{}\n{}",
+        "{RAY_EXTENSIONS}{}{}const SUN_GAIN: f32 = {SUN_GAIN};\nconst BRIGHTEST: f32 = {:?};\n{GLOW_AND_LAMPS}{UNFOLD_NORMAL}{POST_PRELUDE}{}\n{}\n{}",
         frame_uniform(),
         super::clouds::reader_shader(),
         super::materials::BRIGHTEST,
@@ -1960,7 +1972,7 @@ fn model_shader_with(rays: &str) -> String {
          const BRIGHTEST: f32 = {:?};\n\
          const FLAME_GAIN: f32 = {:?};\n\
          const FLAME_DEPTH: f32 = {:?};\n\
-         {WIND_SWAY}{FOLD_NORMAL}{GLOW_AND_LAMPS}{MODEL_SHADER_BODY}\n{rays}\n{skin}\n{eyes}\n{water}\n{ground}\n{relief}\n{soil}\n{rocks}\n{materials}\n{veils}\n{puffs}\n{lamps}\n{bounce}\n{ahead}\n{}",
+         {WIND_SWAY}{FOLD_NORMAL}{UNFOLD_NORMAL}{GLOW_AND_LAMPS}{MODEL_SHADER_BODY}\n{rays}\n{skin}\n{eyes}\n{water}\n{ground}\n{relief}\n{soil}\n{rocks}\n{materials}\n{veils}\n{puffs}\n{lamps}\n{bounce}\n{ahead}\n{}{}",
         frame_uniform(),
         super::clouds::reader_shader(),
         super::windows::SHELL_MARGIN,
@@ -1968,6 +1980,7 @@ fn model_shader_with(rays: &str) -> String {
         super::puffs::FLAME_GAIN,
         super::puffs::FLAME_DEPTH,
         super::windows::PANE_SHADER,
+        super::doorway::SHADER,
     )
 }
 
@@ -2108,8 +2121,8 @@ fn fold_normal(n: vec3<f32>) -> vec2<f32> {
 }
 "#;
 
-const POST_PRELUDE: &str = r#"
-/// L'inverse de `fold_normal`, dans le shader des modèles.
+/// L'inverse de `fold_normal`.
+pub(super) const UNFOLD_NORMAL: &str = r#"
 fn unfold_normal(packed: vec2<f32>) -> vec3<f32> {
     let p = packed * 2.0 - 1.0;
     let z = 1.0 - abs(p.x) - abs(p.y);
@@ -2117,7 +2130,9 @@ fn unfold_normal(packed: vec2<f32>) -> vec3<f32> {
     let side = vec2<f32>(select(-1.0, 1.0, p.x >= 0.0), select(-1.0, 1.0, p.y >= 0.0));
     return normalize(vec3<f32>(p - side * back, z));
 }
+"#;
 
+const POST_PRELUDE: &str = r#"
 struct VertexOutput {
     @builtin(position) clip_position: vec4<f32>,
     /// Coordonnée de texture du même point, pour les rares passes qui échantillonnent au lieu
@@ -2880,15 +2895,15 @@ fn fs_perceptual(in: VertexOutput) -> @location(0) vec4<f32> {
 /// scène : la reconstruction des positions a besoin des axes de la caméra, et la relinéarisation
 /// de la profondeur, de ses deux plans.
 pub fn ao_shader() -> String {
-    format!("{}{POST_PRELUDE}{AO_SHADER}", frame_uniform())
+    format!("{}{UNFOLD_NORMAL}{POST_PRELUDE}{AO_SHADER}", frame_uniform())
 }
 
 pub fn ao_blur_shader() -> String {
-    format!("{}{POST_PRELUDE}{AO_BLUR_SHADER}", frame_uniform())
+    format!("{}{UNFOLD_NORMAL}{POST_PRELUDE}{AO_BLUR_SHADER}", frame_uniform())
 }
 
 pub fn composite_shader() -> String {
-    format!("{}{POST_PRELUDE}{}{COMPOSITE_SHADER}", frame_uniform(), include_str!("waves.wgsl"))
+    format!("{}{UNFOLD_NORMAL}{POST_PRELUDE}{}{COMPOSITE_SHADER}", frame_uniform(), include_str!("waves.wgsl"))
 }
 
 pub fn temporal_shader() -> String {

@@ -1493,6 +1493,7 @@ impl App {
             return false;
         };
         self.saves.base = base;
+        self.drop_passage();
         self.wake = None;
         self.saves.elapsed = s.elapsed as f64;
         self.script_notices = s.notices.restored();

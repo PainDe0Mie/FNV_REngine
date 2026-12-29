@@ -9,6 +9,7 @@ mod cull;
 mod blood;
 pub use blood::Fall;
 pub mod debris;
+pub mod doorway;
 mod dust;
 mod eyes;
 mod fills;
@@ -514,6 +515,8 @@ struct DrawGroup {
     cuts: [[u32; coarse::LEVELS]; 1 + shadow::CASCADES],
     /// Les triangles d'une vitre de façade, dans le repère du modèle. `None` pour tout le reste.
     glass: Option<Box<[windows::Triangle]>>,
+    /// Une de ses instances est le battant de la porte ouverte : voir [`doorway`].
+    leaf: bool,
     /// En tête de la première plage, les vitres et panneaux qui montrent un autre lieu.
     panes: std::ops::Range<u32>,
     /// Simulation qui réécrit `instances` à chaque image, pour les lots de particules.
@@ -748,6 +751,7 @@ impl DrawGroup {
             ranges: std::array::from_fn(|_| 0..0),
             cuts: Default::default(),
             glass: None,
+            leaf: false,
             panes: 0..0,
             particles: None,
             owed: 0.0,
@@ -1483,6 +1487,9 @@ struct Glance {
 struct Through {
     /// La profondeur des panneaux.
     mask: wgpu::TextureView,
+    /// Celle de la scène avant qu'une porte ouverte n'y mette ce qu'on voit derrière elle.
+    kept: wgpu::TextureView,
+    kept_bind: wgpu::BindGroup,
     layers: Layers,
     /// L'image du dehors, telle que les panneaux la lisent.
     bind: wgpu::BindGroup,
@@ -1499,7 +1506,7 @@ impl Through {
                     sample_count: 1,
                     dimension: wgpu::TextureDimension::D2,
                     format,
-                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
                     view_formats: &[],
                 })
                 .create_view(&wgpu::TextureViewDescriptor::default())
@@ -1516,10 +1523,22 @@ impl Through {
                 wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&post.rings.create_view(&Default::default())) },
             ],
         });
+        let (kept, surface) = (make("Profondeur devant la porte", DEPTH_FORMAT), make("Surfaces du dehors", SURFACE_FORMAT));
+        let kept_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Fond de la porte"),
+            layout: &post.water_layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&kept) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&surface) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&post.rings.create_view(&Default::default())) },
+            ],
+        });
         Self {
             mask: make("Masque des fenêtres", DEPTH_FORMAT),
+            kept,
+            kept_bind,
             bind,
-            layers: Layers { water, scene, surface: make("Surfaces du dehors", SURFACE_FORMAT), depth, pyramid: Default::default() },
+            layers: Layers { water, scene, surface, depth, pyramid: Default::default() },
         }
     }
 }
@@ -1545,7 +1564,8 @@ impl Targets {
                     sample_count: 1,
                     dimension: wgpu::TextureDimension::D2,
                     format,
-                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                    // La profondeur se recopie avant qu'une porte ouverte ne la complète.
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC,
                     view_formats: &[],
                 })
                 .create_view(&wgpu::TextureViewDescriptor::default())
@@ -1816,6 +1836,8 @@ pub struct Renderer {
     open_air: bool,
     /// La lumière que le décor se renvoie. Voir [`bounce`].
     bounce: bounce::Bounce,
+    /// Celle du lieu qu'on voit par une porte ouverte.
+    bounce_beyond: bounce::Bounce,
     /// Les rayons de soleil. Voir [`air`].
     air: air::Air,
     /// La poussière en volume. Voir [`dust`].
@@ -1846,6 +1868,11 @@ pub struct Renderer {
     /// Ce qu'on voit par les fenêtres d'ici. `None` dans une pièce aveugle, et dans une rue dont
     /// aucune maison n'est assez proche.
     outlook: Option<windows::Outlook>,
+    /// Ce que montre une porte ouverte : un seul passage, qui s'ajoute à ceux des vitres si elles donnent
+    /// sur le même lieu, et passe devant elles sinon.
+    passage: Option<windows::Outlook>,
+    /// La part de son battant qu'éclaire déjà l'autre lieu.
+    swung: f32,
     /// La caméra portée de l'autre côté pour cette image, si une fenêtre est à l'écran.
     beyond: Vec<windows::View>,
     /// Force du bloom : ce qu'on ajoute de la traîne à l'image. `0` court-circuite sa pyramide.
@@ -1858,6 +1885,8 @@ pub struct Renderer {
     see_through: bool,
     /// La mémoire de la carte graphique, en octets.
     pub video_memory: u64,
+    /// Ce qui en est pris, sans les textures proches.
+    lasting: u64,
     /// Ce que le joueur accorde aux textures, tant que le reste de la carte le permet.
     texture_share: u64,
     /// Dernier relevé de la mémoire, et combien de suite ont trouvé le décor trop grand.
@@ -2197,7 +2226,7 @@ impl Renderer {
         });
         let rocks = rocks::Field::new(&device);
         let soil = soil::Soil::new(&device, &mut textures.fills);
-        let bounce = bounce::Bounce::new(&device);
+        let (bounce, bounce_beyond) = (bounce::Bounce::new(&device), bounce::Bounce::new(&device));
         let skin_lut = skin::lookup(&device, &queue);
         let noise = dust::Dust::blank_noise(&device);
         let clouds = clouds::Clouds::new(&device);
@@ -2215,7 +2244,7 @@ impl Renderer {
             contents: bytemuck::cast_slice(&[frame_uniform]),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
-        let frame_bind = |buffer: &wgpu::Buffer| device.create_bind_group(&wgpu::BindGroupDescriptor {
+        let frame_bind = |buffer: &wgpu::Buffer, bounce: &bounce::Bounce| device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Camera Bind Group"),
             layout: &camera_bind_group_layout,
             entries: &[
@@ -2235,7 +2264,7 @@ impl Renderer {
             ],
         });
 
-        let camera_bind_group = frame_bind(&camera_buffer);
+        let camera_bind_group = frame_bind(&camera_buffer, &bounce);
 
         // --- Pipelines ---
         let debug_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -2375,7 +2404,7 @@ impl Renderer {
             ("fs_plume", BlendMode::Alpha, true),
         ]
         .map(|(entry, blend, two_sided)| make_particle_pipeline(&device, &water_layout, &model_shader, entry, blend, two_sided));
-        let windows = windows::Windows::new(&device, &model_shader, &camera_bind_group_layout, &model_layout, &water_layout, frame_bind);
+        let windows = windows::Windows::new(&device, &model_shader, &camera_bind_group_layout, &model_layout, &water_layout, &post.water_layout, |buffer| frame_bind(buffer, &bounce_beyond));
         let interface = UiRenderer::new(&device, config.format, &textures);
         let effects = effects::Effects::new(&device, &camera_bind_group_layout);
         let ripples = ripples::Ripples::new(post.rings.clone());
@@ -2458,6 +2487,7 @@ impl Renderer {
             air,
             dust,
             bounce,
+            bounce_beyond,
             post,
             requested_smoothing: temporal.enabled,
             temporal,
@@ -2470,11 +2500,14 @@ impl Renderer {
             grade: Default::default(),
             windows,
             outlook: None,
+            passage: None,
+            swung: 0.0,
             beyond: Vec::new(),
             bloom: 1.0,
             wind_scale: 1.0,
             see_through: false,
             video_memory: video_memory(&adapter),
+            lasting: 0,
             texture_share: u64::MAX,
             weighed: None,
             tinted: false,
@@ -2644,7 +2677,8 @@ impl Renderer {
 
     /// Une porte ou une vitre change la visibilité du soleil, pas la finesse choisie.
     pub(crate) fn refresh_sun_shadows(&mut self) {
-        let outside = self.open_air || (self.see_through && self.shown() == Some(0));
+        let doorway = self.outlook.as_ref().is_some_and(|outlook| outlook.looks.iter().any(|look| look.door.is_some()));
+        let outside = self.open_air || ((self.see_through || doorway) && self.shown() == Some(0));
         let resolution = if outside { self.requested_shadows } else { 0 };
         if resolution.clamp(1, 8192) == self.shadows.resolution {
             return;
@@ -2781,6 +2815,14 @@ impl Renderer {
             // celle qu'elle aurait eue là-bas.
             let exposure = |sky: &Atmosphere| self.exposure(sky, night::Lighting::new(sky)).max(1e-4);
             uniform.opening = [exposure(&outlook.atmosphere) / exposure(&self.atmosphere), outlook.amount, 0.0, 0.0];
+            if let Some(door) = outlook.looks.iter().find_map(|look| look.door) {
+                uniform.door = door.uniform(self.camera.position);
+                uniform.door[3][0] = self.swung;
+                // Ce qu'une direction de là-bas devient ici, pour les normales du lieu montré.
+                if let Some(look) = outlook.looks.iter().find(|look| look.door.is_some()) {
+                    (uniform.door[1][2], uniform.door[0][2]) = look.seam.turn().sin_cos();
+                }
+            }
         }
         self.queue.write_buffer(&self.camera_buffer, 0, bytemuck::bytes_of(&uniform));
         uniform
@@ -2806,6 +2848,7 @@ impl Renderer {
         sky.update_sky(&self.atmosphere);
         night::Lighting::new(&self.atmosphere).apply(&mut sky, &self.atmosphere);
         uniform.opening = [-1.0, sky.horizon[0] * day, sky.horizon[1] * day, sky.horizon[2] * day];
+        uniform.door = view.door.unwrap_or_default();
         self.queue.write_buffer(buffer, 0, bytemuck::bytes_of(&uniform));
         uniform
     }
@@ -2824,8 +2867,10 @@ impl Renderer {
         let light = night::Lighting::new(sky);
         light.apply(&mut uniform, sky);
         uniform.update_lights(lights, camera.position, self.elapsed);
-        if place == self.here {
-            self.lamps.write(&mut uniform);
+        self.lamps.write(&mut uniform, place);
+        if place != self.here {
+            self.bounce_beyond.write(&mut uniform, place);
+        } else {
             self.bounce.write(&mut uniform, place);
             self.effects.bursts.light(&mut uniform);
         }
@@ -2883,6 +2928,7 @@ impl Renderer {
         for (kept, bytes) in crate::crash::CARD.iter().zip([used, scenery + close, self.video_memory]) {
             kept.store(bytes >> 20, std::sync::atomic::Ordering::Relaxed);
         }
+        self.lasting = used.saturating_sub(close);
         self.textures.memory = texture_room(self.video_memory, used, scenery + close, self.texture_share);
         if self.textures.memory + (64 << 20) < before {
             self.textures.near.groups_changed();
@@ -2924,8 +2970,8 @@ impl Renderer {
     /// Conserver le repli de wgpu si le pilote impose sa cadence. Un changement
     /// de présentation ne demande pas de recréer les cibles de la scène.
     pub fn set_display(&mut self, display: Display) {
-        if self.see_through != display.windows {
-            self.see_through = display.windows;
+        if self.see_through != display.interiors {
+            self.see_through = display.interiors;
             if !self.open_air {
                 self.refresh_sun_shadows();
             }
@@ -3048,6 +3094,7 @@ impl Renderer {
         self.temporal.forget();
         self.tracer.forget();
         self.bounce.forget();
+        self.bounce_beyond.forget();
         self.bodies_claimed = 0;
         self.forget_quality();
         self.textures.clear();
@@ -3222,6 +3269,7 @@ impl Renderer {
             ranges: std::array::from_fn(|_| 0..0),
             cuts: Default::default(),
             glass: None,
+            leaf: false,
             panes: 0..0,
             particles: upload.particles,
             owed: 0.0,
@@ -3823,6 +3871,7 @@ impl Renderer {
         }
         self.here = location;
         self.open_air = open;
+        self.passage = None;
         self.close_windows();
         self.bring_followers();
     }
@@ -3849,11 +3898,93 @@ impl Renderer {
     pub fn close_windows(&mut self) {
         self.outlook = None;
         self.beyond.clear();
+        self.blend_views();
+    }
+
+    /// Ouvre une porte sur un autre lieu.
+    pub fn open_door(&mut self, look: windows::Look, place: u16, atmosphere: Atmosphere, lights: Vec<SceneLight>) {
+        self.passage = Some(windows::Outlook { place, looks: vec![look], atmosphere, lights, amount: 0.0 });
+        self.blend_views();
+        self.refresh_sun_shadows();
+    }
+
+    /// Où en est son battant, de fermé à ouvert.
+    pub fn swing_door(&mut self, open: f32) {
+        // En fin de course seulement : avant, les deux battants, qui n'ont pas toujours la même largeur, se
+        // verraient l'un à travers l'autre.
+        let open = ((open - 0.7) / 0.3).clamp(0.0, 1.0);
+        self.swung = open * open * (3.0 - 2.0 * open);
+    }
+
+    /// La referme. Rend `false` si elle avait pris la place de ce que montraient les vitres.
+    pub fn shut_door(&mut self) -> bool {
+        self.passage = None;
+        let Some(outlook) = &mut self.outlook else { return false };
+        outlook.looks.retain(|look| look.door.is_none());
+        self.beyond.clear();
+        let kept = !outlook.looks.is_empty();
+        match kept {
+            true => self.windows.load(&self.device, &outlook.looks),
+            false => self.outlook = None,
+        }
+        self.refresh_sun_shadows();
+        kept
+    }
+
+    /// Fait tenir ensemble la porte ouverte et les vitres.
+    fn blend_views(&mut self) {
+        let Some(passage) = &self.passage else { return };
+        match &mut self.outlook {
+            Some(outlook) if outlook.place == passage.place => {
+                outlook.looks.retain(|look| look.door.is_none());
+                outlook.looks.extend(passage.looks.iter().cloned());
+            }
+            outlook => *outlook = Some(passage.clone()),
+        }
+        if let Some(outlook) = &self.outlook {
+            self.windows.load(&self.device, &outlook.looks);
+        }
     }
 
     /// Le lieu que montrent les fenêtres d'ici.
     fn shown(&self) -> Option<u16> {
         self.outlook.as_ref().map(|outlook| outlook.place)
+    }
+
+    /// Une vitre à l'écran montre-t-elle l'autre lieu ? La porte ouverte ne compte pas.
+    fn paned(&self) -> bool {
+        self.beyond.iter().any(|view| view.door.is_none())
+    }
+
+    /// Désigne le battant de la porte ouverte, ou le rend au décor : tourné vers l'autre lieu, il se dessine
+    /// par-dessus le passage. Voir [`doorway`].
+    pub fn mark_leaf(&mut self, bodies: &[u32], open: bool) {
+        for &(number, instance) in bodies.iter().filter_map(|&body| self.mobile.get(body as usize)).flatten() {
+            let group = &mut self.groups[number as usize];
+            if group.particles.is_some() || group.blend != BlendMode::Opaque || group.layer == Layer::Opening {
+                continue;
+            }
+            let flags = &mut group.instances[instance as usize].flags;
+            *flags = *flags & !shaders::MATERIAL_PANE | u32::from(open) * shaders::MATERIAL_PANE;
+            group.leaf = group.instances.iter().any(|one| one.flags & shaders::MATERIAL_PANE != 0) && group.glass.is_none();
+        }
+    }
+
+    /// L'œil vient de passer la porte ouverte, et le lieu a changé : la caméra le suit, et l'image d'avant
+    /// reste celle d'avant.
+    pub fn carry_through(&mut self, seam: &windows::Seam) {
+        self.camera.position = seam.carry(self.camera.position);
+        self.camera.yaw += seam.turn();
+        self.temporal.carry(seam, self.here);
+        self.swap_lights();
+    }
+
+    /// Reste-t-il de quoi monter une pièce de plus d'avance ? Une maison de Goodsprings prend 140 Mio, et
+    /// reste montée avec ce qu'on y a déplacé. Au-delà de trois cinquièmes de la carte, on attend que la
+    /// porte s'ouvre : le décor se relirait plus petit (`hold_memory`) pour des pièces où l'on n'ira pas.
+    /// Les textures proches ne comptent pas, elles cèdent leur place.
+    pub fn has_room(&self) -> bool {
+        self.lasting * 5 < self.video_memory * 3
     }
 
     fn groups_at(&self, place: u16) -> std::ops::Range<usize> {
@@ -3869,7 +4000,7 @@ impl Renderer {
     /// Ouvre sur une pièce les vitres d'une maison, vues de la rue.
     pub fn look_in(
         &mut self,
-        facade: &windows::Facade,
+        panes: &[([f32; 3], f32)],
         looks: Vec<windows::Look>,
         place: u16,
         atmosphere: Atmosphere,
@@ -3878,13 +4009,14 @@ impl Renderer {
         for group in self.groups.iter_mut().filter(|group| group.location == 0 && group.glass.is_some()) {
             for (instance, sphere) in group.instances.iter_mut().zip(&group.instance_spheres) {
                 instance.flags &= !shaders::MATERIAL_PANE;
-                if facade.panes.contains(sphere) {
+                if panes.contains(sphere) {
                     instance.flags |= shaders::MATERIAL_PANE;
                 }
             }
         }
         self.windows.load(&self.device, &looks);
         self.outlook = Some(windows::Outlook { place, looks, atmosphere, lights, amount: 0.0 });
+        self.blend_views();
     }
 
     /// Les vitres d'une maison, triangle par triangle, dans le monde.
@@ -3925,6 +4057,7 @@ impl Renderer {
         }
         self.windows.load(&self.device, &outlook.looks);
         self.outlook = Some(outlook);
+        self.blend_views();
     }
 
     /// Le ciel qu'on voit par les fenêtres : il change d'heure pendant qu'on est dedans.
@@ -3941,7 +4074,7 @@ impl Renderer {
 
     /// L'œil porté dans le lieu que montrent les fenêtres, qu'elles soient à l'écran ou non.
     pub fn carried_eye(&self) -> Option<[f32; 3]> {
-        self.outlook.as_ref()?.looks.first().map(|look| look.seam.carry(self.camera.position))
+        self.outlook.as_ref()?.looks.last().map(|look| look.seam.carry(self.camera.position))
     }
 
     pub fn group_count(&self) -> usize {
@@ -3990,7 +4123,8 @@ impl Renderer {
         if self.first_reach.len() != self.groups.len() + 1 {
             self.lay_reaches();
         }
-        self.beyond = self.outlook.as_ref().filter(|_| self.see_through).map_or_else(Vec::new, |outlook| outlook.views(&self.camera));
+        self.beyond = self.outlook.as_ref().map_or_else(Vec::new, |outlook| outlook.views(&self.camera, self.see_through));
+        let paned = self.paned();
         // Seul le dehors a des ombres portées, d'où qu'on le regarde.
         self.shadow_frame = match (self.beyond.last(), &self.outlook) {
             _ if self.open_air => self.fit_shadows(&self.camera, &self.atmosphere),
@@ -4049,7 +4183,7 @@ impl Renderer {
 
             eyes::update(lighting, dt, group.eye_point, &mut group.instances[..group.active], &group.instance_spheres);
 
-            let slims = !group.coarse.levels.is_empty();
+            let slims = !group.coarse.levels.is_empty() && !group.leaf;
             if self.culling_enabled {
                 // Borne supérieure de la distance acceptée : sur la carte entière, la très grande
                 // majorité des instances échouent ici. Ce test est un carré scalaire là où le
@@ -4182,8 +4316,8 @@ impl Renderer {
                 // Les vitres ouvertes d'abord : elles ont leur propre pipeline, et leurs voisines
                 // du même modèle gardent celui du décor.
                 if group.layer == Layer::Opening {
-                    group.panes = start..end;
-                } else if group.glass.is_some() {
+                    group.panes = if paned { start..end } else { start..start };
+                } else if group.glass.is_some() || group.leaf {
                     let seen = &mut self.visible_scratch[start as usize..];
                     seen.sort_by_key(|instance| instance.flags & shaders::MATERIAL_PANE == 0);
                     let open = seen.partition_point(|instance| instance.flags & shaders::MATERIAL_PANE != 0);
@@ -4465,16 +4599,51 @@ impl Renderer {
         let masked = self.shadows.read_through(&self.device, &through.mask);
         for (rank, (view, (_, frame))) in self.beyond.iter().zip(&self.windows.frames).enumerate() {
             let scissor = view.scissor(size.width, size.height);
-            self.encode_openings(encoder, &through.mask, view.look);
+            self.encode_openings(encoder, &through.mask, view);
             let glance = Glance { scissor, look: view.look, first: rank == 0 };
             self.encode_place(encoder, &through.layers, frame, shown, &masked, Some(glance), None, &mut stats);
         }
         self.encode_place(encoder, main, &self.camera_bind_group, self.here, read, None, Some(&through.bind), &mut stats);
+        if let Some(view) = self.beyond.iter().find(|view| view.door.is_some()) {
+            self.encode_threshold(encoder, main, through, view, size);
+            stats.draw_calls += 1;
+        }
         stats
     }
 
+    /// Donne à ce qu'on voit par la porte sa vraie profondeur et ses normales. Elle était à celle du seuil,
+    /// pour cacher la façade derrière lui ; l'occlusion et l'anticrénelage la veulent juste, sinon les
+    /// coins de la pièce s'assombriraient d'un coup au moment d'entrer.
+    fn encode_threshold(&self, encoder: &mut wgpu::CommandEncoder, main: &Layers, through: &Through, view: &windows::View, size: wgpu::Extent3d) {
+        encoder.copy_texture_to_texture(main.depth.texture().as_image_copy(), through.kept.texture().as_image_copy(), size);
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("Fond de la porte"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &main.surface,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+            })],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: &main.depth,
+                depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store }),
+                stencil_ops: None,
+            }),
+            occlusion_query_set: None,
+            multiview_mask: None,
+            timestamp_writes: None,
+        });
+        let [x, y, width, height] = view.scissor(size.width, size.height);
+        pass.set_scissor_rect(x, y, width, height);
+        pass.set_pipeline(&self.windows.threshold);
+        pass.set_bind_group(0, &self.camera_bind_group, &[]);
+        pass.set_bind_group(1, &through.kept_bind, &[]);
+        pass.set_bind_group(2, &through.bind, &[]);
+        self.windows.draw(&mut pass, view.look);
+    }
+
     /// Inscrit la profondeur des vitres, et rien d'autre.
-    fn encode_openings(&self, encoder: &mut wgpu::CommandEncoder, mask: &wgpu::TextureView, look: usize) {
+    fn encode_openings(&self, encoder: &mut wgpu::CommandEncoder, mask: &wgpu::TextureView, view: &windows::View) {
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("Masque des fenêtres"),
             color_attachments: &[],
@@ -4487,9 +4656,9 @@ impl Renderer {
             multiview_mask: None,
             timestamp_writes: None,
         });
-        pass.set_pipeline(&self.windows.mask);
+        pass.set_pipeline(if view.door.is_some() { &self.windows.doorway[0] } else { &self.windows.mask });
         pass.set_bind_group(0, &self.camera_bind_group, &[]);
-        self.windows.draw(&mut pass, look);
+        self.windows.draw(&mut pass, view.look);
     }
 
     /// Dessine un lieu : celui où l'on est, ou celui que montrent ses fenêtres.
@@ -4565,13 +4734,16 @@ impl Renderer {
         // En intérieur, le fond est la brume de la pièce, sans astre.
         let sky = match (place, self.sky_mode) {
             (0, SkyMode::Atmosphere) if ahead => &self.cull.sky[1],
-            _ if ahead => &self.cull.sky[0],
+            // Une seconde vue du dehors ne repeint pas le décor de la première.
+            (0, SkyMode::Atmosphere) if keep => &self.cull.sky[1],
+            _ if ahead || keep => &self.cull.sky[0],
             (0, SkyMode::Atmosphere) => &self.atmosphere_pipeline,
             _ => &self.sky_pipeline,
         };
         // Une pièce vue de la rue n'a pas de ciel : derrière ses murs, il fait noir.
         if let Some(glance) = glance.as_ref().filter(|_| place != 0) {
-            pass.set_pipeline(&self.windows.backing);
+            let door = self.beyond.iter().any(|view| view.look == glance.look && view.door.is_some());
+            pass.set_pipeline(if door { &self.windows.doorway[1] } else { &self.windows.backing });
             pass.set_bind_group(0, &self.camera_bind_group, &[]);
             self.windows.draw(&mut pass, glance.look);
             pass.set_bind_group(0, frame, &[]);
@@ -4605,9 +4777,18 @@ impl Renderer {
         // Les vitres en tête : elles sont pleines, et cachent la façade creuse derrière elles.
         let groups = self.drawn_groups[0].iter().map(|&i| &self.groups[i]).filter(|group| group.location == place);
         if let Some(panes) = panes {
+            if let Some(view) = self.beyond.iter().find(|view| view.door.is_some()) {
+                pass.set_pipeline(&self.windows.doorway[2]);
+                pass.set_bind_group(1, self.textures.default_bind_group().as_ref(), &[]);
+                pass.set_bind_group(2, read, &[]);
+                pass.set_bind_group(3, panes, &[]);
+                self.windows.draw(&mut pass, view.look);
+                stats.draw_calls += 1;
+            }
             for group in groups.clone().filter(|group| !group.panes.is_empty()) {
                 pass.set_pipeline(match group.glass {
                     Some(_) => &self.windows.glass,
+                    None if group.leaf => &self.windows.leaf,
                     None => &self.windows.pane,
                 });
                 pass.set_bind_group(1, group.texture.as_ref(), &[]);
@@ -4650,7 +4831,7 @@ impl Renderer {
             // faux ciel. Celui qui n'a pas d'image n'a jamais été dessiné.
             if opening
                 && !far_pane
-                && (!self.beyond.is_empty() || Arc::ptr_eq(&group.texture, &self.textures.default_bind_group()))
+                && (self.paned() || Arc::ptr_eq(&group.texture, &self.textures.default_bind_group()))
             {
                 continue;
             }

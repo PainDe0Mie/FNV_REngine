@@ -72,7 +72,7 @@ impl Display {
         self.set_textures(textures);
         self.models = models;
         self.grass = grass;
-        self.windows = preset == Ultra;
+        self.interiors = preset == Ultra;
         self.smooth = medium;
         self.tint = preset == Original;
         self.rays = 0;
@@ -261,7 +261,7 @@ mod tests {
             assert_eq!(d.scale.size(1920, 1080), size);
             assert_eq!(d.scale.upscaler(), if size.0 < 1920 { Upscaler::Fsr1 } else { Upscaler::Plain });
             assert_eq!((d.texture_side(), d.models, d.grass, e.shadows), (side, models, grass, shadows));
-            assert_eq!((d.rays, d.tint, d.windows), (0, preset == Preset::Original, preset == Preset::Ultra));
+            assert_eq!((d.rays, d.tint, d.interiors), (0, preset == Preset::Original, preset == Preset::Ultra));
             assert_eq!((e.skin, e.normals, e.wind), (models, preset != Preset::Low, if preset == Preset::Low { 0 } else { 100 }));
             assert_eq!([d.smooth, e.lamps, e.materials, e.sky == SkyMode::Atmosphere], [models > 0; 4]);
             assert_eq!([d.clouds, d.relief, e.air, e.bounce, e.reflections], [models >= 2; 5]);

@@ -235,7 +235,7 @@ s’écartent des cinq profils. Si vous retrouvez les mêmes valeurs, le nom rev
 | Low | 67 % avec FSR 1 | 512 | Origine | 512 | Sans vent ni cartes de normales |
 | Medium | 85 % avec FSR 1 | 1K | Moyenne | 1024 | Ciel atmosphérique, ombres des lampes et occlusion |
 | High | 100 % | 2K | Élevée | 2048 | Nuages, relief, reflets et lumière indirecte |
-| Ultra | 100 % | 4K | Ultra | 4096 | Herbe dense et vue à travers les vitres |
+| Ultra | 100 % | 4K | Ultra | 4096 | Herbe dense et intérieurs chargés |
 
 Le jeu garde vos réglages au démarrage. Un changement de profil conserve la
 synchronisation, la cadence, l’exposition, le budget de mémoire vidéo et les
@@ -252,7 +252,7 @@ se choisissent séparément sur les cartes compatibles.
 - **Éclairage** règle les ombres, l’occlusion, les rayons de lumière, les rebonds,
   les reflets et le lancer de rayons.
 - **Image** règle la teinte, l’exposition et le halo des sources lumineuses.
-- **Environnement** règle l’herbe, les nuages, le ciel, le vent et les vitres.
+- **Environnement** règle l’herbe, les nuages, le ciel, le vent et **Charger les intérieurs** : on voit dans les maisons par leurs vitres, et leurs portes s’ouvrent sur la pièce, où l’on entre en marchant, sans chargement.
 
 La commande `ombres 1024` fixe la résolution des ombres du soleil pour cette
 session. Elle reste valable en passant une porte ou en chargeant une partie,

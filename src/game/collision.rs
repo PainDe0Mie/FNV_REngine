@@ -124,6 +124,46 @@ pub struct CollisionWorld {
     grid: HashMap<(i32, i32), Vec<u32>>,
     /// Avance chaque fois qu'un objet bouge, paraît ou s'en va.
     revision: u64,
+    /// Une porte ouverte sur un autre lieu.
+    gap: Option<Gap>,
+}
+
+/// Le passage d'une porte ouverte sur un autre lieu. Derrière elle, le décor d'ici n'est que le dos d'une
+/// façade, ou le mur nu du jeu : seuls ses montants et son seuil comptent.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Gap {
+    /// Le milieu du seuil, au sol.
+    pub foot: [f32; 3],
+    /// Vers le lieu d'où l'on vient, à l'horizontale.
+    pub normal: [f32; 3],
+    /// La demi-largeur du passage.
+    pub half: f32,
+}
+
+impl Gap {
+    /// Jusqu'où un corps peut dépasser le seuil : on change de lieu dès que son milieu le franchit.
+    const DEPTH: f32 = 90.0;
+    /// L'épaisseur du chambranle, de ce côté-ci : les murs n'y comptent plus.
+    const FRAME: f32 = 14.0;
+
+    /// Est-on dans le passage ? Rend la distance au seuil et l'écart à son milieu.
+    fn holds(&self, [x, y, z]: [f32; 3], radius: f32) -> Option<(f32, f32)> {
+        let (dx, dy) = (x - self.foot[0], y - self.foot[1]);
+        let ahead = dx * self.normal[0] + dy * self.normal[1];
+        let aside = dy * self.normal[0] - dx * self.normal[1];
+        let inside = (-Self::DEPTH..radius + Self::FRAME).contains(&ahead) && aside.abs() < self.half && (z - self.foot[2]).abs() < 60.0;
+        inside.then_some((ahead, aside))
+    }
+
+    /// Retient un corps entre les montants.
+    fn squeeze(&self, position: [f32; 3], radius: f32) -> [f32; 3] {
+        let Some((ahead, aside)) = self.holds(position, radius) else { return position };
+        // Le montant est une arête : on glisse autour en approchant, puis on file droit.
+        let corner = self.half;
+        let away = if ahead <= Self::FRAME { radius } else { (radius * radius - (ahead - Self::FRAME).powi(2)).max(0.0).sqrt() };
+        let shift = aside.clamp(-(corner - away).max(0.0), (corner - away).max(0.0)) - aside;
+        [position[0] - self.normal[1] * shift, position[1] + self.normal[0] * shift, position[2]]
+    }
 }
 
 impl CollisionWorld {
@@ -256,7 +296,13 @@ impl CollisionWorld {
     /// côté d'un mur mince entre deux contacts, le joueur découpe les longs déplacements
     /// horizontaux en pas plus courts que le rayon de la capsule.
     pub fn resolve(&self, feet: [f32; 3], radius: f32, height: f32) -> Contact {
-        let mut position = feet;
+        let passing = self.gap.filter(|gap| gap.holds(feet, radius).is_some());
+        let mut position = passing.map_or(feet, |gap| gap.squeeze(feet, radius));
+        if let Some(gap) = passing.filter(|gap| gap.holds(position, radius).is_some_and(|(ahead, _)| ahead <= 0.0)) {
+            let grounded = position[2] <= gap.foot[2];
+            position[2] = position[2].max(gap.foot[2]);
+            return Contact { position, grounded, ..Contact::default() };
+        }
         let mut contact = Contact::default();
         let mut vertical = true;
         if self.bodies.is_empty() {
@@ -273,6 +319,10 @@ impl CollisionWorld {
             self.for_each_nearby(position, reach, |shape, body| {
                 let (a, b) = capsule_core(position, radius, height);
                 if let Some((normal, depth)) = penetration::<false>(shape, body, a, b, radius) {
+                    // Devant une porte ouverte, le mur et son battant laissent passer.
+                    if passing.is_some() && normal[2] <= WALKABLE_NORMAL_Z {
+                        return;
+                    }
                     touched = true;
                     // Une paroi à peine penchée pousse aussi un peu vers le bas.
                     contact.ceiling |= normal[2] < -WALKABLE_NORMAL_Z;
@@ -320,6 +370,11 @@ impl CollisionWorld {
         }
 
         Contact { position, ..contact }
+    }
+
+    /// Ouvre un passage dans un mur, ou le referme.
+    pub fn set_gap(&mut self, gap: Option<Gap>) {
+        self.gap = gap;
     }
 
     /// Le contact le plus profond entre une sphère et le décor : par où sortir, et de combien.

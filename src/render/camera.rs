@@ -235,6 +235,10 @@ pub struct FrameUniform {
     /// Lueur du couchant, nulle en plein jour, la nuit et sous un toit ; w = clarté du ciel visible
     /// rapportée à l'ambiance, 1 le jour. Voir `render::night`.
     pub dusk: [f32; 4],
+    /// La porte ouverte sur un autre lieu, relativement à l'œil : sa normale et de combien on est devant ;
+    /// son grand axe et de combien on est à côté ; sa demi-largeur, son seuil, son linteau, et l'épaisseur
+    /// du mur à effacer. Nulle sans elle. Voir `render::doorway`.
+    pub door: [[f32; 4]; 4],
 }
 
 /// Nombre de lumières locales que le shader évalue par fragment.
@@ -325,6 +329,7 @@ impl FrameUniform {
             probes: [[0.0; 4]; 3],
             panes: [[0.0; 4]; 2 + 3 * super::bounce::PANES],
             dusk: [0.0, 0.0, 0.0, 1.0],
+            door: [[0.0; 4]; 4],
         }
     }
 

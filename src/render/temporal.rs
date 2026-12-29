@@ -311,6 +311,23 @@ impl Temporal {
         self.past = None;
     }
 
+    /// L'œil passe une porte ouverte : ce qu'on voyait se retrouve dans l'autre repère, au même endroit de
+    /// l'image. Sans cela, le crénelage reviendrait d'un coup à chaque seuil.
+    pub fn carry(&mut self, seam: &super::windows::Seam, place: u16) {
+        let Some(past) = &mut self.past else { return };
+        // Colonne par colonne : ce que devient chaque axe d'ici, vu du repère d'avant.
+        let mut back = super::camera::mat4_identity();
+        for axis in 0..3 {
+            let mut one = [0.0; 3];
+            one[axis] = 1.0;
+            back[axis * 4..axis * 4 + 3].copy_from_slice(&seam.inward(one));
+        }
+        past.around = mat4_mul(&past.around, &back);
+        past.eye = seam.carry(past.eye);
+        past.forward = seam.outward(past.forward);
+        past.place = place;
+    }
+
     /// Rang de l'image, pour qui veut un hasard différent à chacune ; toujours le même si rien
     /// n'accumule, où un grain qui bouge se verrait.
     pub fn rank(&self) -> f32 {

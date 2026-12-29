@@ -612,7 +612,10 @@ impl Lamps {
     }
 
     /// Dit au shader quelles lampes de l'image ont une ombre, et avec quel poids.
-    pub(super) fn write(&self, frame: &mut FrameUniform) {
+    pub(super) fn write(&self, frame: &mut FrameUniform, place: u16) {
+        if self.shown.is_none_or(|(shown, _)| shown != place) {
+            return;
+        }
         for light in 0..(frame.light_count[0] as usize).min(MAX_LIGHTS) {
             let [x, y, z, radius] = frame.light_position[light];
             let found = self.roster.slots.iter().enumerate().find_map(|(number, slot)| {
@@ -639,14 +642,14 @@ impl Renderer {
 
     /// Les personnages en scène, d'après leurs emplacements : tous les morceaux d'un même corps
     /// portent la même sphère.
-    fn people_on_stage(&self) -> Vec<Person> {
+    fn people_on_stage(&self, place: u16) -> Vec<Person> {
         let mut found: Vec<Person> = Vec::new();
         for &number in &self.cast {
             let group = &self.groups[number as usize];
             let sphere = group.instance_spheres[0];
             // Les bras en vue subjective ont leur sphère sur l'œil : ils flottent devant la caméra,
             // et leur ombre au mur n'aurait pas de corps.
-            if group.active == 0 || group.location != self.here || group.unlit || distance2(sphere.0, self.camera.position) < 1.0 {
+            if group.active == 0 || group.location != place || group.unlit || distance2(sphere.0, self.camera.position) < 1.0 {
                 continue;
             }
             let model = &group.instances[0].model_matrix;
@@ -669,18 +672,29 @@ impl Renderer {
         found
     }
 
+    /// La pièce dont les lampes portent une ombre, l'œil tel qu'il y est, et ces lampes : celle où l'on
+    /// est, ou celle qu'on voit par une porte ouverte. Ses ombres sont ainsi déjà là quand on y entre.
+    ///
+    /// Dehors, le soleil et la lune ont leurs cascades ; les lampes y sont rares et le décor sans bornes.
+    fn lamp_room(&self) -> Option<(u16, [f32; 3], &[SceneLight])> {
+        if !self.open_air {
+            return Some((self.here, self.camera.position, &self.lights));
+        }
+        let beyond = self.passage.as_ref().filter(|passage| passage.place != 0)?;
+        Some((beyond.place, beyond.looks.first()?.seam.carry(self.camera.position), &beyond.lights))
+    }
+
     /// Choisit les lampes, et prépare ce que leurs cartes ont à redessiner.
     pub(super) fn prepare_lamps(&mut self) {
-        // Dehors, le soleil et la lune ont leurs cascades ; les lampes y sont rares et le décor
-        // sans bornes.
-        if !self.lamp_shadows || self.open_air || self.lights.is_empty() {
+        let room = self.lamp_room().filter(|(.., lights)| self.lamp_shadows && !lights.is_empty());
+        let Some((room, eye, lights)) = room.map(|(room, eye, lights)| (room, eye, lights.to_vec())) else {
             if self.lamps.shown.is_some() {
                 self.lamps = Lamps::default();
             }
             return;
-        }
+        };
         let mut lamps = std::mem::take(&mut self.lamps);
-        let place = Some((self.here, self.scene_epoch));
+        let place = Some((room, self.scene_epoch));
         if lamps.shown != place {
             lamps = Lamps { shown: place, ..Default::default() };
         }
@@ -691,15 +705,15 @@ impl Renderer {
             let group = &self.groups[group as usize];
             let now = (group.instances[instance as usize].model_matrix, group.instance_spheres[instance as usize]);
             // Rendu puis repris dans la même image, comme la statue d'un habitant redistribué.
-            if group.location == self.here && group.casts_shadow() && now != (model, sphere) {
+            if group.location == room && group.casts_shadow() && now != (model, sphere) {
                 lamps.roster.touch(sphere);
                 lamps.roster.touch(now.1);
             }
         }
 
-        let people = self.people_on_stage();
+        let people = self.people_on_stage(room);
         let spheres: Vec<Sphere> = people.iter().map(|person| person.sphere).collect();
-        let arrived = lamps.roster.update(&self.lights, self.camera.position, &spheres, dt);
+        let arrived = lamps.roster.update(&lights, eye, &spheres, dt);
 
         lamps.instances.clear();
         lamps.faces.clear();
@@ -709,7 +723,7 @@ impl Renderer {
         // --- Le décor, là où il a changé ---
         // Une lampe peut voir derrière le joueur. Prendre toute la pièce,
         // y compris ce qui n'est pas dans le champ de la caméra.
-        let room = self.groups_at(self.here);
+        let room = self.groups_at(room);
         let faces = lamps.roster.take_faces(if arrived { usize::MAX } else { FACES_PER_FRAME });
         let mut nearby = Vec::new();
         for batch in faces.chunk_by(|a, b| a.0 == b.0) {
@@ -752,13 +766,13 @@ impl Renderer {
         for (number, slot) in lamps.roster.slots.iter().enumerate() {
             let Some(slot) = slot.as_ref().filter(|slot| slot.weight > 0.0) else { continue };
             uniform.slots[number] = [0.0, 0.0, NEAR, slot.radius.max(NEAR * 2.0)];
-            let light = self.lights.iter().find(|light| slot.is(light)).map_or(0.0, |light| luminance(light.color));
+            let light = lights.iter().find(|light| slot.is(light)).map_or(0.0, |light| luminance(light.color));
             for (person, &(at, radius)) in spheres.iter().enumerate() {
                 let gap = (distance2(at, slot.position).sqrt() - radius).max(0.0);
                 if gap >= slot.radius {
                     continue;
                 }
-                let away = distance2(at, self.camera.position).sqrt();
+                let away = distance2(at, eye).sqrt();
                 let importance = light * (1.0 - (gap / slot.radius).powi(2)) / (1.0 + (away / 250.0).powi(2));
                 let weight = ((1500.0 - away) / 300.0).clamp(0.0, 1.0);
                 if weight > 0.0 {

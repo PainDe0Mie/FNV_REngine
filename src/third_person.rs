@@ -157,6 +157,7 @@ impl App {
         let distance = if self.death.is_some() { DISTANCE * 2.0 } else { DISTANCE };
         let wanted: [f32; 3] = std::array::from_fn(|a| back[a] * distance + right[a] * SHOULDER);
         let eye = camera_eye(self.scene.solid(), self.scene.relief(), pivot, wanted);
+        let eye = crate::passage::keep_inside(self.passage.as_ref(), pivot, eye);
         renderer.set_camera_position(eye);
         Some(eye)
     }

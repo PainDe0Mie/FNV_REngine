@@ -53,6 +53,12 @@ pub(crate) struct Company {
 }
 
 impl Company {
+    /// Ceux qui suivent le joueur attendent leur tour : il vient de passer une porte ouverte, et la leur
+    /// laisse derrière lui.
+    pub(crate) fn hold(&mut self) -> Vec<u32> {
+        std::mem::take(&mut self.arriving)
+    }
+
     pub(crate) fn set_out(&mut self, retinue: Vec<u32>) {
         self.arriving.extend(retinue);
         self.arriving.sort_unstable();
@@ -157,9 +163,16 @@ impl App {
         let feet = self.player.feet;
         let yaw = self.renderer.as_ref().map_or(0.0, |r| std::f32::consts::FRAC_PI_2 - r.camera().yaw);
         let Some(position) = self.scene.cast_here().map(|cast| cast.beside(feet, yaw, rank)) else { return };
+        self.bring_through(who, Standing { place: self.scene.here, position, yaw });
+    }
+
+    pub(crate) fn bring_through(&mut self, who: u32, at: Standing) {
+        if self.scene.machine.is_dead(who) || !self.scene.machine.is_present(who) {
+            return;
+        }
         println!("[Compagnie] {who:08X} rejoint le joueur.");
         self.company.heels.remove(&who);
-        self.change_place(who, Standing { place: self.scene.here, position, yaw });
+        self.change_place(who, at);
         self.scene.machine.set_package(who, 0);
     }
 

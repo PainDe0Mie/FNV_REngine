@@ -3704,7 +3704,7 @@ pub fn load_world(
     // Ce qui s'ouvre : portes, couvercles, interrupteurs. Leurs corps solides vont un par un, avec
     // le nœud qui les porte, au lieu d'être fondus dans la coque du modèle.
     let openable_models: HashSet<&String> = openables.keys().map(|(path, _)| path).collect();
-    let mechanisms = fixtures::load_mechanisms(vfs, openable_models.into_iter());
+    let mechanisms = fixtures::load_mechanisms(vfs, openable_models.into_iter(), &fixtures::passages(&contents, contents.references.iter()));
     let mut fixtures = Fixtures::default();
     let mut fixture_shapes: HashMap<usize, Vec<Option<usize>>> = HashMap::new();
     let mut props = Props::default();

@@ -372,7 +372,7 @@ pub fn prepare(
 
     // Les mécanismes, eux, bougent : leurs corps vont un par un, avec le nœud qui les porte.
     let openable_models: HashSet<&String> = openables.keys().map(|(path, _)| path).collect();
-    let mechanisms = fixtures::load_mechanisms(vfs, openable_models.into_iter());
+    let mechanisms = fixtures::load_mechanisms(vfs, openable_models.into_iter(), &fixtures::passages(contents, interior.references.iter()));
     let seam = windows::Seam::find(contents, interior, world).filter(|_| !interior.open);
     Ok(Room {
         cell,

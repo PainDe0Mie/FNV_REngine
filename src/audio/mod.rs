@@ -286,6 +286,24 @@ impl Audio {
         );
     }
 
+    /// Change ce qu'on entend du décor sans rien couper : les voix que la nouvelle liste garde continuent,
+    /// à leur nouvelle place. C'est ainsi qu'on passe une porte ouverte.
+    pub fn blend_emitters(&mut self, emitters: Vec<Emitter>) {
+        let ranks: HashMap<(u32, u32), usize> = emitters.iter().enumerate().map(|(rank, e)| ((e.form, e.sound), rank)).collect();
+        let old = std::mem::replace(&mut self.emitters, emitters);
+        self.active.retain_mut(|slot| {
+            let was = old[slot.emitter];
+            let Some(&rank) = ranks.get(&(was.form, was.sound)) else {
+                let _ = self.commands.send(Command::Stop { id: slot.voice, fade: 0.4 });
+                return false;
+            };
+            slot.emitter = rank;
+            let _ = self.commands.send(Command::Move { id: slot.voice, position: self.emitters[rank].position });
+            true
+        });
+        self.since_review = EMITTER_REVIEW;
+    }
+
     /// Coupe tout — au retour au menu principal, ou avant de recharger une zone.
     pub fn silence(&mut self) {
         self.radio = None;

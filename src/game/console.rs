@@ -105,8 +105,11 @@ pub enum Cmd {
     Matieres(bool),
     /// Les ombres que portent les lampes d'une pièce.
     OmbresLampes(bool),
-    /// La vue à travers les vitres, comme dans les options d'affichage.
-    Vitres(bool),
+    /// Les intérieurs chargés avec le dehors, vus par les vitres et rejoints par la porte ouverte, comme dans
+    /// les options d'affichage.
+    Interieurs(bool),
+    /// Tourner la tête : le lacet et l'inclinaison, en degrés.
+    Regarder(f32, f32),
     /// L'étalonnage du jeu, comme dans les options d'affichage.
     Teinte(bool),
     /// Les animations améliorées, ou celles du jeu telles quelles.
@@ -654,10 +657,11 @@ pub fn parse(line: &str) -> Result<Cmd, String> {
             _ => Err("Utilisez aisance on, aisance off, ou aisance arme|corps|coups|pieds 0 à 3.".into()),
         },
 
-        "vitres" | "fenetres" | "fenêtres" => match args.as_slice() {
-            [a] if a.eq_ignore_ascii_case("on") => Ok(Cmd::Vitres(true)),
-            [a] if a.eq_ignore_ascii_case("off") => Ok(Cmd::Vitres(false)),
-            _ => Err("Utilisez vitres on ou vitres off.".into()),
+        "regarder" => Ok(Cmd::Regarder(number(0, "le lacet")?, number(1, "l'inclinaison")?)),
+        "interieurs" | "intérieurs" | "vitres" | "fenetres" | "fenêtres" => match args.as_slice() {
+            [a] if a.eq_ignore_ascii_case("on") => Ok(Cmd::Interieurs(true)),
+            [a] if a.eq_ignore_ascii_case("off") => Ok(Cmd::Interieurs(false)),
+            _ => Err("Utilisez interieurs on ou interieurs off.".into()),
         },
 
         "normales" => match args.as_slice() {
@@ -730,6 +734,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("touche <nom> [s]", "tenir une touche enfoncée : touche e, touche d 0,5"),
     ("tenir <nom>", "la garder enfoncée jusqu'à ce qu'on y appuie"),
     ("souris <x> <y>", "poser la souris, de 0 à 1 sur chaque axe"),
+    ("regarder <lacet> <inclinaison>", "tourner la tête, en degrés"),
     ("devant <numéro>", "se poser devant une porte, un coffre, quelqu'un"),
     ("portrait <numéro> [distance] [angle]", "face au visage de quelqu'un de proche"),
     ("tuer <numéro>", "tuer un habitant"),
@@ -763,7 +768,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("herbe 0|1|2", "celle du jeu, fournie, dense"),
     ("aisance on|off", "animations améliorées : pieds au sol, élan, regard, coups"),
     ("aisance <quoi> 0..3", "ampleur de chacune : arme, corps, coups, pieds"),
-    ("vitres on|off", "voir dehors depuis une pièce, et une pièce depuis la rue"),
+    ("interieurs on|off", "voir dans les maisons par leurs vitres, et y entrer sans chargement"),
     ("lissage on|off", "anticrénelage temporel"),
     ("fsr 0|1|3 [échelle]", "agrandissement de la scène et taille de celle-ci, de 50 à 100 %"),
     ("rebonds on|off", "lumière que le décor se renvoie"),
@@ -1138,8 +1143,9 @@ mod tests {
 
     #[test]
     fn windows_require_a_single_switch() {
-        assert_eq!(parse("vitres on"), Ok(Cmd::Vitres(true)));
-        assert_eq!(parse("fenêtres OFF"), Ok(Cmd::Vitres(false)));
+        assert_eq!(parse("vitres on"), Ok(Cmd::Interieurs(true)));
+        assert_eq!(parse("intérieurs on"), Ok(Cmd::Interieurs(true)));
+        assert_eq!(parse("fenêtres OFF"), Ok(Cmd::Interieurs(false)));
         assert!(parse("vitres").is_err());
         assert_eq!(parse("teinte ON"), Ok(Cmd::Teinte(true)));
         assert_eq!(parse("herbe 2"), Ok(Cmd::Herbe(2)));

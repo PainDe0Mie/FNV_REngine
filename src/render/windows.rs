@@ -30,6 +30,7 @@ use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
 use super::camera::{Camera, Frustum, FrameUniform, Mat4, SceneLight};
 use super::shaders::{self, InstanceRaw, ModelVertex};
+use super::doorway::Doorway;
 use super::sightline::{MAX_LOOKS, Sight};
 use wgpu::util::DeviceExt;
 
@@ -75,6 +76,21 @@ impl Seam {
     /// Une direction du monde extérieur, vue de la pièce.
     pub fn inward(&self, way: [f32; 3]) -> [f32; 3] {
         spin(way, -self.turn)
+    }
+
+    /// Et l'inverse : une direction de la pièce, vue du monde extérieur.
+    pub fn outward(&self, way: [f32; 3]) -> [f32; 3] {
+        spin(way, self.turn)
+    }
+
+    /// De combien le lacet change en passant.
+    pub fn turn(&self) -> f32 {
+        self.turn
+    }
+
+    /// Le passage qui amène `inside` sur `outside` en tournant d'autant.
+    pub fn between(inside: [f32; 3], outside: [f32; 3], turn: f32) -> Self {
+        Self { turn: wrap(turn), inside, outside }
     }
 
     /// Le passage à rebours, du monde extérieur vers la pièce.
@@ -460,6 +476,15 @@ pub struct Look {
     pub seam: Seam,
     /// Les vitres, triangle par triangle, dans le repère d'où l'on regarde.
     pub openings: Vec<Triangle>,
+    /// Ce n'est pas une vitre, mais la porte ouverte par où l'on passe.
+    pub door: Option<Doorway>,
+}
+
+impl Look {
+    /// L'autre lieu, vu par une porte ouverte.
+    pub fn through(door: Doorway, other: &Doorway) -> Self {
+        Self { seam: door.seam(other), openings: door.recess(), door: Some(door) }
+    }
 }
 
 /// Cale les vitres d'une façade sur sa pièce, et les range par passage. Celles à qui aucun ne
@@ -473,7 +498,7 @@ pub fn looks(sight: &Sight, way: Seam, glass: &[Triangle]) -> Vec<Look> {
         let Some(shift) = shifts.get(bay).copied().flatten() else { continue };
         let slot = looks.iter().position(|(other, _)| *other == shift).unwrap_or_else(|| {
             let seam = Seam { outside: std::array::from_fn(|i| way.outside[i] + shift[i]), ..way };
-            looks.push((shift, Look { seam, openings: Vec::new() }));
+            looks.push((shift, Look { seam, openings: Vec::new(), door: None }));
             looks.len() - 1
         });
         looks[slot].1.openings.push(*triangle);
@@ -482,6 +507,7 @@ pub fn looks(sight: &Sight, way: Seam, glass: &[Triangle]) -> Vec<Look> {
 }
 
 /// Ce qu'on voit par les fenêtres : le dehors depuis une pièce, ou une pièce depuis la rue.
+#[derive(Clone)]
 pub struct Outlook {
     /// Le lieu montré : 0 pour le dehors, le numéro de la pièce sinon.
     pub place: u16,
@@ -502,6 +528,8 @@ pub(super) struct View {
     rect: [f32; 4],
     /// Le rang de ses vitres dans [`Outlook::looks`].
     pub look: usize,
+    /// La porte par où l'on voit, telle que cette vue la situe.
+    pub door: Option<[[f32; 4]; 4]>,
     /// La distance de l'œil à la plus proche d'entre elles.
     nearest: f32,
 }
@@ -521,6 +549,7 @@ impl Outlook {
         let panes: Vec<[f32; 3]> = self
             .looks
             .iter()
+            .filter(|look| look.door.is_none())
             .flat_map(|look| look.openings.iter().map(move |t| (look.seam, t)))
             .map(|(seam, t)| seam.carry(std::array::from_fn(|i| (t[0][i] + t[1][i] + t[2][i]) / 3.0)))
             .collect();
@@ -532,20 +561,24 @@ impl Outlook {
 
     /// Une vue par passage dont une fenêtre est à l'écran, de la plus lointaine à la plus proche.
     /// Aucune quand on ne voit pas de fenêtre : le dehors ne coûte alors rien.
-    pub(super) fn views(&self, eye: &Camera) -> Vec<View> {
-        if self.amount <= 0.0 {
-            return Vec::new();
-        }
-        let mut views: Vec<View> = (0..self.looks.len()).filter_map(|look| self.view(eye, look)).collect();
+    ///
+    /// `panes` : les vitres montrent-elles l'autre lieu ? Une porte ouverte, elle, le montre toujours.
+    pub(super) fn views(&self, eye: &Camera, panes: bool) -> Vec<View> {
+        let shows = |look: &usize| self.looks[*look].door.is_some() || panes && self.amount > 0.0;
+        let mut views: Vec<View> = (0..self.looks.len()).filter(shows).filter_map(|look| self.view(eye, look)).collect();
         views.sort_by(|a, b| b.nearest.total_cmp(&a.nearest));
         views
     }
 
     fn view(&self, eye: &Camera, index: usize) -> Option<View> {
         let look = &self.looks[index];
-        // Une vitre vue de dos ne montre rien, et n'est pas dessinée.
+        // Une vitre vue de dos ne montre rien, et n'est pas dessinée. Une porte non plus, mais la boîte qui
+        // la remplace se voit tout entière.
+        if look.door.is_some_and(|door| door.side(eye.position) <= 0.0) {
+            return None;
+        }
         let mut nearest = f32::MAX;
-        let facing = look.openings.iter().filter(|[a, b, c]| {
+        let facing = look.openings.iter().filter(|[a, b, c]| look.door.is_some() || {
             let normal = super::camera::vec3_cross(minus(*b, *a), minus(*c, *a));
             super::camera::vec3_dot(normal, minus(eye.position, *a)) > 0.0
         });
@@ -553,6 +586,9 @@ impl Outlook {
             nearest = t.iter().fold(nearest, |near, &p| near.min(length(minus(p, eye.position))));
         });
         let rect = screen_rect(&eye.build_view_projection_matrix(), eye.znear, facing)?;
+        if let Some(door) = look.door {
+            nearest = door.side(eye.position);
+        }
         let mut camera = eye.clone();
         camera.position = look.seam.carry(eye.position);
         camera.yaw += look.seam.turn;
@@ -563,7 +599,8 @@ impl Outlook {
             camera.fog_end += nearest;
         }
         let frustum = Frustum::from_view_projection(&crop(&camera.build_view_projection_matrix(), rect));
-        Some(View { camera, frustum, rect, look: index, nearest })
+        let door = look.door.map(|door| door.beyond(&look.seam, eye));
+        Some(View { camera, frustum, rect, look: index, nearest, door })
     }
 }
 
@@ -640,6 +677,12 @@ pub(super) struct Windows {
     pub glass: wgpu::RenderPipeline,
     /// Une fenêtre du fond, dans une pièce qu'on voit de la rue.
     pub far: wgpu::RenderPipeline,
+    /// Les mêmes pour une porte ouverte : son masque, son fond noir, et l'image de l'autre lieu.
+    pub doorway: [wgpu::RenderPipeline; 3],
+    /// Ce qu'on voit derrière elle reprend sa vraie profondeur, une fois le décor d'ici posé.
+    pub threshold: wgpu::RenderPipeline,
+    /// Son battant, passé de l'autre côté.
+    pub leaf: wgpu::RenderPipeline,
     /// L'uniforme de chaque vue.
     pub frames: Vec<(wgpu::Buffer, wgpu::BindGroup)>,
     /// Les triangles des vitres, passage après passage, et la plage de chacun.
@@ -653,6 +696,7 @@ impl Windows {
         frame: &wgpu::BindGroupLayout,
         plain: &wgpu::PipelineLayout,
         layered: &wgpu::PipelineLayout,
+        seen: &wgpu::BindGroupLayout,
         bind: impl Fn(&wgpu::Buffer) -> wgpu::BindGroup,
     ) -> Self {
         let build = |label, layout, entry_point: &'static str| {
@@ -728,7 +772,55 @@ impl Windows {
                 cache: None,
             })
         };
-        let frames = (0..MAX_LOOKS).map(|_| {
+        // Une porte ouverte écrit la profondeur de son plan, pas celle de la boîte qu'on dessine.
+        let doorway = |label, layout, entry_point: &'static str, painted: &[wgpu::TextureFormat], depth_compare| {
+            let targets: Vec<_> = painted.iter().map(|&format| Some(wgpu::ColorTargetState::from(format))).collect();
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(layout),
+                vertex: wgpu::VertexState {
+                    module: shader,
+                    entry_point: Some("vs_doorway"),
+                    compilation_options: Default::default(),
+                    buffers: &[Some(wgpu::VertexBufferLayout {
+                        array_stride: 12,
+                        step_mode: wgpu::VertexStepMode::Vertex,
+                        attributes: &wgpu::vertex_attr_array![0 => Float32x3],
+                    })],
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: shader,
+                    entry_point: Some(entry_point),
+                    compilation_options: Default::default(),
+                    targets: &targets,
+                }),
+                primitive: wgpu::PrimitiveState { cull_mode: Some(wgpu::Face::Back), ..Default::default() },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: DEPTH_FORMAT,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(depth_compare),
+                    stencil: wgpu::StencilState::default(),
+                    bias: wgpu::DepthBiasState::default(),
+                }),
+                multisample: wgpu::MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let merged = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("Fond de la porte"),
+            bind_group_layouts: &[Some(frame), Some(seen), Some(seen)],
+            immediate_size: 0,
+        });
+        let threshold = doorway("Fond de la porte", &merged, "fs_doorway_merge", &[SURFACE_FORMAT], wgpu::CompareFunction::Always);
+        let both = [SCENE_FORMAT, SURFACE_FORMAT];
+        let doorway = [
+            doorway("Masque de la porte", &bare, "fs_doorway_mask", &[], wgpu::CompareFunction::Less),
+            doorway("Fond de la porte", &bare, "fs_doorway_backing", &both, wgpu::CompareFunction::Always),
+            doorway("Porte ouverte", layered, "fs_doorway", &both, wgpu::CompareFunction::Less),
+        ];
+        // Une vue par passage calé, et une pour la porte.
+        let frames = (0..=MAX_LOOKS).map(|_| {
             let buffer = device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("Uniforme du dehors"),
                 size: std::mem::size_of::<FrameUniform>() as u64,
@@ -744,6 +836,9 @@ impl Windows {
             pane: build("Fenêtres", layered, "fs_pane"),
             glass: build("Vitres des façades", layered, "fs_glass"),
             far: build("Fenêtres du fond", plain, "fs_far_pane"),
+            leaf: build("Battant ouvert", layered, "fs_leaf"),
+            doorway,
+            threshold,
             frames: frames.collect(),
             panes: None,
         }

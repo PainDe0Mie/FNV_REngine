@@ -142,9 +142,10 @@ pub struct Display {
     pub scale: Scale,
     texture_level: u32,
     pub models: u8,
-    /// Voir à travers les vitres : le dehors depuis une pièce, une pièce depuis la rue. Éteint
+    /// Charger les intérieurs : on voit à travers les vitres, le dehors depuis une pièce et une pièce depuis
+    /// la rue, et l'on entre dans les maisons par leur porte ouverte. Voir `street` et `passage`. Éteint
     /// par défaut : le jeu d'origine ne le fait pas, et un intérieur ne tombe jamais juste.
-    pub windows: bool,
+    pub interiors: bool,
     /// L'anticrénelage temporel. Voir `render::temporal`.
     pub smooth: bool,
     /// L'étalonnage du jeu, dehors comme dans les pièces : l'ambre de la Mojave et de ses maisons.
@@ -178,7 +179,7 @@ pub const TEXTURE_SIZES: [&str; 4] = ["512", "1K", "2K", "4K"];
 
 impl Default for Display {
     fn default() -> Self {
-        Self { vsync: true, limit: 0, scale: Scale::default(), texture_level: 1, texture_memory: 0, models: 0, windows: false, smooth: true, tint: false, lively: true, weapon_motion: 2, body_motion: 2, hit_motion: 2, feet: true, dismemberment: Dismemberment::default(), grass: 2, rays: 0, clouds: true, relief: true, effects: Effects::default() }
+        Self { vsync: true, limit: 0, scale: Scale::default(), texture_level: 1, texture_memory: 0, models: 0, interiors: false, smooth: true, tint: false, lively: true, weapon_motion: 2, body_motion: 2, hit_motion: 2, feet: true, dismemberment: Dismemberment::default(), grass: 2, rays: 0, clouds: true, relief: true, effects: Effects::default() }
     }
 }
 
@@ -220,7 +221,7 @@ impl Display {
 
     /// Reprend d'un autre jeu de réglages ceux de la page « Environnement ».
     pub fn take_distance(&mut self, from: Self) {
-        (self.grass, self.clouds, self.windows) = (from.grass, from.clouds, from.windows);
+        (self.grass, self.clouds, self.interiors) = (from.grass, from.clouds, from.interiors);
         (self.effects.sky, self.effects.wind) = (from.effects.sky, from.effects.wind);
     }
 
@@ -292,9 +293,10 @@ impl Settings for Display {
         if let Some(n @ 0..=3) = ini.get(Self::SECTION, "iRayTracing").and_then(|s| s.parse().ok()) {
             value.rays = n;
         }
-        match ini.get(Self::SECTION, "bSeeThroughWindows") {
-            Some("1") => value.windows = true,
-            Some("0") => value.windows = false,
+        // L'option ne réglait d'abord que les vitres : qui les avait garde son choix.
+        match ini.get(Self::SECTION, "bLoadInteriors").or_else(|| ini.get(Self::SECTION, "bSeeThroughWindows")) {
+            Some("1") => value.interiors = true,
+            Some("0") => value.interiors = false,
             _ => {}
         }
         match ini.get(Self::SECTION, "bTemporalAA") {
@@ -361,7 +363,7 @@ impl Settings for Display {
             ("iTextureSize", self.texture_side().to_string()),
             ("iTextureMemoryMiB", self.texture_memory.to_string()),
             ("iModelDetail", self.models.to_string()),
-            ("bSeeThroughWindows", u8::from(self.windows).to_string()),
+            ("bLoadInteriors", u8::from(self.interiors).to_string()),
             ("bTemporalAA", u8::from(self.smooth).to_string()),
             ("bOriginalTint", u8::from(self.tint).to_string()),
             ("bSmartAnimations", u8::from(self.lively).to_string()),
@@ -557,11 +559,14 @@ mod tests {
     #[test]
     fn windows_stay_as_the_game_painted_them_until_asked() {
         let mut display = Display::default();
-        assert!(!display.windows);
-        assert!(!personal("[Display]\nbSeeThroughWindows=oui", display).windows);
-        display.windows = true;
+        assert!(!display.interiors);
+        assert!(!personal("[Display]\nbLoadInteriors=oui", display).interiors);
+        display.interiors = true;
         assert_eq!(personal(&updated("", display), Display::default()), display);
-        assert!(!personal("[Display]\nbSeeThroughWindows=0", display).windows);
+        assert!(!personal("[Display]\nbLoadInteriors=0", display).interiors);
+        // L'ancien nom vaut tant que le nouveau n'est pas écrit.
+        assert!(personal("[Display]\nbSeeThroughWindows=1", Display::default()).interiors);
+        assert!(!personal("[Display]\nbSeeThroughWindows=1\nbLoadInteriors=0", Display::default()).interiors);
     }
 
     #[test]

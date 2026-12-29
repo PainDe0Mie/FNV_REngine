@@ -60,7 +60,7 @@ impl crate::Scene {
         hidden: &dyn Fn(u32) -> bool,
     ) -> Option<Target> {
         let (reachables, fixtures) = (self.reachables(), self.fixtures());
-        let ajar = |form| self.machine.is_open(form) && fixtures.is_solid(form);
+        let ajar = |form| (self.machine.is_open(form) || self.ajar == Some(form)) && fixtures.is_solid(form);
         let reach = reachables.reach();
         // Le décor arrête le regard : on n'ouvre pas le coffre de la pièce d'à côté.
         let wall = self.solid().ray_surface(eye, forward, reach, self.relief()).map_or(f32::INFINITY, |hit| hit.0);
@@ -129,7 +129,7 @@ impl crate::Scene {
         (found, buried, missed)
     }
 
-    fn fixtures(&self) -> &Fixtures {
+    pub(crate) fn fixtures(&self) -> &Fixtures {
         match self.interiors.get(&self.here) {
             Some(mounted) => &mounted.fixtures,
             None => &self.fixtures,
@@ -272,7 +272,8 @@ impl App {
             }
         } else {
             match &item.kind {
-                b"DOOR" if item.teleport.is_none() && item.verb.is_none() && machine.is_open(item.form) => {
+                b"DOOR" if self.scene.ajar == Some(item.form)
+                    || item.teleport.is_none() && item.verb.is_none() && machine.is_open(item.form) => {
                     target.verb = esm.text("sCloseButton", "Fermer").into();
                 }
                 b"CONT" => {
@@ -331,6 +332,7 @@ impl App {
                 self.open_container(Exchange::new(form, item.name.clone(), Vec::new(), owner));
             }
             b"DOOR" if item.teleport.is_none() => self.push_door(&item),
+            _ if item.teleport.is_some_and(|teleport| self.push_passage(&item, teleport)) => {}
             _ => {
                 // Le son d'abord : il se déclenche là où la porte est, pas là où l'on arrive.
                 self.audio.play_at(item.open_sound, item.position);

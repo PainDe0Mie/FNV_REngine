@@ -150,6 +150,11 @@ impl App {
             Struck::Scenery(distance, normal, material) => (distance, Stop::Scenery { normal, material }),
             Struck::Nothing => return,
         };
+        // De l'autre côté d'une porte ouverte on entend le choc, mais les gerbes sont celles d'ici.
+        if let Some(back) = self.way_back() {
+            self.thud(weapon, kind, back.carry(std::array::from_fn(|k| eye[k] + direction[k] * distance)));
+            return;
+        }
         let Some(renderer) = self.renderer.as_mut() else { return };
         let end: [f32; 3] = std::array::from_fn(|k| eye[k] + direction[k] * distance);
         let water = renderer.water_height_at(end[0], end[1]);

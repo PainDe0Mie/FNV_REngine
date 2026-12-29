@@ -75,7 +75,7 @@ impl Section {
                 Effect(Fx::Bounce), Effect(Fx::Reflections), Rays,
             ],
             Image => &[Tint, Effect(Fx::Exposure), Effect(Fx::Bloom)],
-            Distance => &[Grass, Clouds, Effect(Fx::Sky), Effect(Fx::Wind), Windows],
+            Distance => &[Grass, Clouds, Effect(Fx::Sky), Effect(Fx::Wind), Interiors],
             Gameplay => &[Lively, WeaponMotion, BodyMotion, HitMotion, Feet, Hardcore, Dismemberment],
         }
     }
@@ -103,7 +103,7 @@ enum Field {
     Fsr,
     Textures,
     Models,
-    Windows,
+    Interiors,
     Smooth,
     Tint,
     Grass,
@@ -165,7 +165,7 @@ impl Field {
             Self::Fsr => ("sUpscaler", "Agrandissement"),
             Self::Textures => ("sTextureSize", "Textures"),
             Self::Models => ("sModelDetail", "Qualité des modèles"),
-            Self::Windows => ("sSeeThroughWindows", "Voir par les vitres"),
+            Self::Interiors => ("sLoadInteriors", "Charger les intérieurs"),
             Self::Smooth => ("sTemporalAA", "Anticrénelage"),
             Self::Tint => ("sOriginalTint", "Teinte d'origine"),
             Self::Grass => ("sGrassDetail", "Herbe"),
@@ -437,7 +437,7 @@ impl Options {
             Some(Field::ToggleAim) => self.controls.current.pad.toggle_aim = toggle(self.controls.current.pad.toggle_aim),
             Some(Field::Adaptive) => self.controls.current.pad.adaptive = toggle(self.controls.current.pad.adaptive),
             Some(Field::Vsync) => self.display.current.vsync = toggle(self.display.current.vsync),
-            Some(Field::Windows) => self.display.current.windows = toggle(self.display.current.windows),
+            Some(Field::Interiors) => self.display.current.interiors = toggle(self.display.current.interiors),
             Some(Field::Smooth) => self.display.current.smooth = toggle(self.display.current.smooth),
             Some(Field::Tint) => self.display.current.tint = toggle(self.display.current.tint),
             Some(Field::Lively) => self.display.current.lively = toggle(self.display.current.lively),
@@ -1027,12 +1027,12 @@ impl Panel {
                         tiles.set(row, "user0", state.pad_name.unwrap_or("Aucune"));
                         1
                     }
-                    item @ (Field::InvertY | Field::ToggleAim | Field::Adaptive | Field::Vsync | Field::Windows | Field::Smooth | Field::Tint | Field::Lively | Field::Feet | Field::Clouds | Field::Relief | Field::Hardcore) => {
+                    item @ (Field::InvertY | Field::ToggleAim | Field::Adaptive | Field::Vsync | Field::Interiors | Field::Smooth | Field::Tint | Field::Lively | Field::Feet | Field::Clouds | Field::Relief | Field::Hardcore) => {
                         let on = match item {
                             Field::InvertY => state.controls.current.invert_y,
                             Field::Adaptive => state.controls.current.pad.adaptive,
                             Field::ToggleAim => state.controls.current.pad.toggle_aim,
-                            Field::Windows => state.display.current.windows,
+                            Field::Interiors => state.display.current.interiors,
                             Field::Smooth => state.display.current.smooth,
                             Field::Tint => state.display.current.tint,
                             Field::Lively => state.display.current.lively,

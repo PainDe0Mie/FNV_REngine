@@ -510,6 +510,10 @@ fn half(value: f32) -> u16 {
     sign | ((magnitude.min(0x477f_e000) - 0x3800_0000) >> 13) as u16
 }
 
+/// Les textures d'un lieu passent à l'autre quand on franchit une porte ouverte.
+const SWAPPED: wgpu::TextureUsages =
+    wgpu::TextureUsages::TEXTURE_BINDING.union(wgpu::TextureUsages::COPY_DST).union(wgpu::TextureUsages::COPY_SRC);
+
 /// Les sondes et le fil qui les tient à jour.
 pub(super) struct Bounce {
     pub(super) enabled: bool,
@@ -549,7 +553,7 @@ impl Bounce {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D3,
             format: wgpu::TextureFormat::Rgba16Float,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            usage: SWAPPED,
             view_formats: &[],
         });
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
@@ -564,7 +568,7 @@ impl Bounce {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: wgpu::TextureFormat::R16Float,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            usage: SWAPPED,
             view_formats: &[],
         });
         let panes_view = panes.create_view(&wgpu::TextureViewDescriptor::default());
@@ -643,6 +647,66 @@ impl Bounce {
                 slot[1] = wide(pane.side, pane.half[0]);
                 slot[2] = wide(pane.normal, 0.0);
             }
+        }
+    }
+
+    /// Le soleil qui entre dans ce lieu par ses fenêtres.
+    fn sun(&mut self, place: u16, windows: Sunlit) {
+        self.star = None;
+        let Some((seam, openings, sky)) = windows else { return };
+        if self.glass.0 != place {
+            let mut panes: Vec<Pane> = bays(openings).0.iter().filter_map(Pane::new).collect();
+            // Un rideau courbe ou un châssis se découpe en plusieurs plans presque confondus : la même
+            // lumière entrerait par chacun. On garde le plus grand.
+            panes.sort_by(|a, b| b.area().total_cmp(&a.area()));
+            let mut kept: Vec<Pane> = Vec::new();
+            for pane in panes {
+                if !kept.iter().any(|other| other.covers(&pane)) {
+                    kept.push(pane);
+                }
+            }
+            self.glass = (place, kept);
+        }
+        let power = super::night::Lighting::new(sky).sun;
+        let star = seam.inward(vec3_normalize(sky.sun_direction));
+        if power > 0.02 && !self.glass.1.is_empty() {
+            self.star = Some((star, sky.sunbeam.map(|c| c * power * SUN_GAIN * GLASS)));
+        }
+    }
+
+    /// Reçoit la passe finie, et photographie le décor autour de l'œil s'il a changé. Rend `true` s'il est
+    /// temps d'en demander une autre. `at_once` : celle d'un lieu où l'on arrive passe avant le repos.
+    fn follow(&mut self, queue: &wgpu::Queue, place: u16, eye: V3, solid: &CollisionWorld, ground: Option<&HeightField>, at_once: bool) -> bool {
+        if !self.enabled {
+            return false;
+        }
+        self.receive(queue, false);
+        if self.busy {
+            return false;
+        }
+        let arrived = at_once && self.field.as_ref().is_none_or(|field| field.place != place);
+        if !arrived && Instant::now() < self.rest {
+            return false;
+        }
+        let revision = solid.revision();
+        let kept = self.stage.as_ref().is_some_and(|(p, r, centre, _)| {
+            *p == place && *r == revision && (0..3).all(|a| (centre[a] - eye[a]).abs() < STRAY)
+        });
+        if !kept {
+            let stage = Arc::new(Stage::new(solid.solids_near(eye, STAGE), ground, eye, STAGE));
+            // Une porte qui s'ouvre change la lumière sans que rien d'autre n'ait bougé.
+            self.left = SETTLE;
+            self.stage = Some((place, revision, eye, stage));
+        }
+        true
+    }
+
+    /// Demande une passe, et attend celle d'un lieu dont on ne sait encore rien si `wait` le veut.
+    fn go(&mut self, queue: &wgpu::Queue, eye: V3, light: Light, wait: bool) {
+        self.ask(eye, light);
+        let unknown = self.field.as_ref().is_none_or(|field| self.stage.as_ref().is_some_and(|stage| stage.0 != field.place));
+        if wait && unknown && self.busy {
+            self.receive(queue, true);
         }
     }
 
@@ -730,70 +794,86 @@ impl Bounce {
     }
 }
 
+/// Ce qui laisse entrer le soleil dans une pièce : le passage vers le dehors, ses vitres, et le ciel.
+pub type Sunlit<'a> = Option<(&'a Seam, &'a [Triangle], &'a crate::game::sky::Atmosphere)>;
+
 impl Renderer {
     /// Tient les sondes à jour autour de l'œil. À appeler à chaque image, avec le décor du lieu.
     ///
     /// En arrivant dans un lieu la première passe est attendue : la pièce s'éclairerait sinon une
     /// demi-seconde après qu'on y est entré.
     pub fn light_around(&mut self, solid: &CollisionWorld, ground: Option<&HeightField>) {
-        if !self.bounce.enabled {
-            return;
-        }
-        let (place, eye) = (self.here, self.camera.position);
-        self.bounce.receive(&self.queue, false);
-        if self.bounce.busy {
-            return;
-        }
-        let arrived = self.bounce.field.as_ref().is_none_or(|field| field.place != place);
-        if !arrived && Instant::now() < self.bounce.rest {
-            return;
-        }
-        let revision = solid.revision();
-        let kept = self.bounce.stage.as_ref().is_some_and(|(p, r, centre, _)| {
-            *p == place && *r == revision && (0..3).all(|a| (centre[a] - eye[a]).abs() < STRAY)
-        });
-        if !kept {
-            let stage = Arc::new(Stage::new(solid.solids_near(eye, STAGE), ground, eye, STAGE));
-            // Une porte qui s'ouvre change la lumière sans que rien d'autre n'ait bougé.
-            self.bounce.left = SETTLE;
-            self.bounce.stage = Some((place, revision, eye, stage));
-        }
-        let light = self.light_here();
-        self.bounce.ask(eye, light);
-        if arrived && self.bounce.busy {
-            self.bounce.receive(&self.queue, true);
+        if self.bounce.follow(&self.queue, self.here, self.camera.position, solid, ground, true) {
+            let light = light_of(&self.bounce, &self.atmosphere, &self.lights, self.open_air, self.camera.position);
+            self.bounce.go(&self.queue, self.camera.position, light, true);
         }
     }
 
-    /// Le soleil du dehors, pour une pièce qui a des fenêtres. `None` là où rien n'entre.
-    pub fn sun_outside(&mut self, windows: Option<(&Seam, &[Triangle], &crate::game::sky::Atmosphere)>) {
-        self.bounce.star = None;
-        let Some((seam, openings, sky)) = windows else { return };
-        if self.bounce.glass.0 != self.here {
-            let mut panes: Vec<Pane> = bays(openings).0.iter().filter_map(Pane::new).collect();
-            // Un rideau courbe ou un châssis se découpe en plusieurs plans presque confondus : la même
-            // lumière entrerait par chacun. On garde le plus grand.
-            panes.sort_by(|a, b| b.area().total_cmp(&a.area()));
-            let mut kept: Vec<Pane> = Vec::new();
-            for pane in panes {
-                if !kept.iter().any(|other| other.covers(&pane)) {
-                    kept.push(pane);
+    /// La même, pour le lieu qu'on voit par une porte ouverte : on y entrera sans que rien ne change. Le
+    /// battant met une seconde à s'ouvrir, et la première passe quelques centièmes : personne n'attend.
+    pub fn light_beyond(&mut self, sun: Sunlit, solid: &CollisionWorld, ground: Option<&HeightField>, wait: bool) {
+        let Some(passage) = &self.passage else { return };
+        let Some(eye) = passage.looks.first().map(|look| look.seam.carry(self.camera.position)) else { return };
+        let bounce = &mut self.bounce_beyond;
+        bounce.sun(passage.place, sun);
+        if bounce.follow(&self.queue, passage.place, eye, solid, ground, false) {
+            let light = light_of(bounce, &passage.atmosphere, &passage.lights, passage.place == 0, eye);
+            bounce.go(&self.queue, eye, light, false);
+        }
+        while wait && bounce.enabled && bounce.stage.is_some() {
+            if !bounce.busy {
+                let light = light_of(bounce, &passage.atmosphere, &passage.lights, passage.place == 0, eye);
+                bounce.ask(eye, light);
+                if !bounce.busy {
+                    break;
                 }
             }
-            self.bounce.glass = (self.here, kept);
+            bounce.receive(&self.queue, true);
+            if bounce.busy {
+                break;
+            }
         }
-        let power = super::night::Lighting::new(sky).sun;
-        let star = seam.inward(vec3_normalize(sky.sun_direction));
-        if power > 0.02 && !self.bounce.glass.1.is_empty() {
-            self.bounce.star = Some((star, sky.sunbeam.map(|c| c * power * SUN_GAIN * GLASS)));
+    }
+
+    /// On passe la porte : chaque lieu garde sa lumière, et change de place dans les cartes que lisent les
+    /// shaders.
+    pub(super) fn swap_lights(&mut self) {
+        let (here, beyond) = (&mut self.bounce, &mut self.bounce_beyond);
+        std::mem::swap(here, beyond);
+        // Les images restent où leurs lecteurs les ont liées : ce sont leurs contenus qui s'échangent.
+        std::mem::swap(&mut here.texture, &mut beyond.texture);
+        std::mem::swap(&mut here.view, &mut beyond.view);
+        std::mem::swap(&mut here.panes, &mut beyond.panes);
+        std::mem::swap(&mut here.panes_view, &mut beyond.panes_view);
+        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("Échange des sondes") });
+        for (a, b) in [(&here.texture, &beyond.texture), (&here.panes, &beyond.panes)] {
+            let spare = self.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("Échange des sondes"),
+                size: a.size(),
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: a.dimension(),
+                format: a.format(),
+                usage: SWAPPED,
+                view_formats: &[],
+            });
+            for (from, to) in [(a, &spare), (b, a), (&spare, b)] {
+                encoder.copy_texture_to_texture(from.as_image_copy(), to.as_image_copy(), a.size());
+            }
         }
+        self.queue.submit([encoder.finish()]);
+    }
+
+    /// Le soleil du dehors, pour une pièce qui a des fenêtres. `None` là où rien n'entre.
+    pub fn sun_outside(&mut self, windows: Sunlit) {
+        self.bounce.sun(self.here, windows);
     }
 
     /// Finit les passes en cours, pour une image qui n'aura pas de suivante.
     pub fn settle_light(&mut self) {
         while self.bounce.enabled && self.bounce.stage.as_ref().is_some_and(|stage| stage.0 == self.here) {
             if !self.bounce.busy {
-                let light = self.light_here();
+                let light = light_of(&self.bounce, &self.atmosphere, &self.lights, self.open_air, self.camera.position);
                 self.bounce.ask(self.camera.position, light);
                 if !self.bounce.busy {
                     break;
@@ -849,52 +929,53 @@ impl Renderer {
             self.temporal.restart();
         }
         self.bounce.enabled = on;
-    }
-
-    fn light_here(&self) -> Light {
-        let mut uniform = FrameUniform::new();
-        uniform.update_sky(&self.atmosphere);
-        super::night::Lighting::new(&self.atmosphere).apply(&mut uniform, &self.atmosphere);
-        let rgb = |v: [f32; 4]| [v[0], v[1], v[2]];
-        let (day, night) = (uniform.sun_direction[3], uniform.sunlight[3]);
-        let (star, power) = match day >= night {
-            true => (rgb(uniform.sun_direction), day),
-            false => (rgb(uniform.moon), night),
-        };
-        let open = self.open_air;
-        let mut panes = Vec::new();
-        let (star, inside) = match self.bounce.star.filter(|_| !open) {
-            Some((star, color)) => {
-                let eye = self.camera.position;
-                panes.extend(self.bounce.glass.1.iter().filter(|p| vec3_dot(p.normal, star) < -0.06).copied());
-                // Une grande baie au fond de la salle compte plus qu'une lucarne à côté.
-                let weight = |p: &Pane| p.area() / (super::distance2(p.centre, eye) + 250_000.0);
-                panes.sort_by(|a, b| weight(b).total_cmp(&weight(a)));
-                panes.truncate(PANES);
-                (star, color)
-            }
-            None => (vec3_normalize(star), [0.0; 3]),
-        };
-        // Une flamme vacille : ses rebonds suivent sa moyenne.
-        let lamp = |l: &SceneLight| {
-            let [x, y, z] = l.position;
-            ([x, y, z, l.radius], [l.color[0], l.color[1], l.color[2], l.falloff])
-        };
-        let reach = |l: &&SceneLight| super::distance2(l.position, self.camera.position) < (l.radius + 4000.0).powi(2);
-        Light {
-            sky: rgb(uniform.ambient),
-            glow: if open { super::night::glow(&uniform) } else { [0.0; 3] },
-            west: vec3_normalize([uniform.sun_direction[0], uniform.sun_direction[1], 0.0]),
-            star,
-            sunlight: if open { rgb(uniform.sunlight).map(|c| c * power * SUN_GAIN) } else { inside },
-            panes,
-            lamps: self.lights.iter().filter(reach).map(lamp).collect(),
-            open,
-        }
+        self.bounce_beyond.enabled = on;
     }
 }
 
 /// Lecture des sondes dans le shader.
+
+/// Ce qui éclaire un lieu autour de l'œil.
+fn light_of(bounce: &Bounce, sky: &crate::game::sky::Atmosphere, lights: &[SceneLight], open: bool, eye: V3) -> Light {
+    let mut uniform = FrameUniform::new();
+    uniform.update_sky(sky);
+    super::night::Lighting::new(sky).apply(&mut uniform, sky);
+    let rgb = |v: [f32; 4]| [v[0], v[1], v[2]];
+    let (day, night) = (uniform.sun_direction[3], uniform.sunlight[3]);
+    let (star, power) = match day >= night {
+        true => (rgb(uniform.sun_direction), day),
+        false => (rgb(uniform.moon), night),
+    };
+    let mut panes = Vec::new();
+    let (star, inside) = match bounce.star.filter(|_| !open) {
+        Some((star, color)) => {
+            panes.extend(bounce.glass.1.iter().filter(|p| vec3_dot(p.normal, star) < -0.06).copied());
+            // Une grande baie au fond de la salle compte plus qu'une lucarne à côté.
+            let weight = |p: &Pane| p.area() / (super::distance2(p.centre, eye) + 250_000.0);
+            panes.sort_by(|a, b| weight(b).total_cmp(&weight(a)));
+            panes.truncate(PANES);
+            (star, color)
+        }
+        None => (vec3_normalize(star), [0.0; 3]),
+    };
+    // Une flamme vacille : ses rebonds suivent sa moyenne.
+    let lamp = |l: &SceneLight| {
+        let [x, y, z] = l.position;
+        ([x, y, z, l.radius], [l.color[0], l.color[1], l.color[2], l.falloff])
+    };
+    let reach = |l: &&SceneLight| super::distance2(l.position, eye) < (l.radius + 4000.0).powi(2);
+    Light {
+        sky: rgb(uniform.ambient),
+        glow: if open { super::night::glow(&uniform) } else { [0.0; 3] },
+        west: vec3_normalize([uniform.sun_direction[0], uniform.sun_direction[1], 0.0]),
+        star,
+        sunlight: if open { rgb(uniform.sunlight).map(|c| c * power * SUN_GAIN) } else { inside },
+        panes,
+        lamps: lights.iter().filter(reach).map(lamp).collect(),
+        open,
+    }
+}
+
 pub(super) fn reader_shader() -> String {
     format!(
         "const GLOW: f32 = {:?};\nconst PROBE_GRID: vec3<f32> = vec3<f32>({:?}, {:?}, {:?});\n{}\n{}",

@@ -13,7 +13,7 @@
 //!
 //! Les corps solides suivent les mêmes nœuds : une porte ouverte laisse passer.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use super::{materials, shaders, Renderer};
@@ -32,6 +32,8 @@ pub struct Mechanism {
     names: Vec<String>,
     /// Centre et rayon de chaque sous-maillage au repos.
     spheres: Vec<([f32; 3], f32)>,
+    /// Leur boîte au repos, dans le repère du fichier.
+    boxes: Vec<[[f32; 3]; 2]>,
     /// Les corps solides et le nœud de chacun.
     solids: Vec<(Option<usize>, CollisionMesh)>,
     /// La lumière que chaque séquence donne à ses sous-maillages, dans l'ordre des séquences.
@@ -75,6 +77,7 @@ impl Mechanism {
             bones: bones.collect(),
             names: model.model.submeshes.iter().map(|sub| sub.name.clone()).collect(),
             spheres: model.model.submeshes.iter().map(super::world::submesh_bounding_sphere).collect(),
+            boxes: model.model.submeshes.iter().map(extent).collect(),
             solids: model.solids,
             ambient: model.sequences.iter().position(idle).filter(|&s| !lights[s].is_empty()),
             lights,
@@ -82,6 +85,77 @@ impl Mechanism {
             skeleton: model.skeleton,
             sequences: model.sequences,
         })
+    }
+
+    /// Donne des gonds à une porte que le jeu a figée, parce qu'elle mène ailleurs et ne s'ouvrait donc
+    /// jamais : 726 des 1 108 portes de passage. Le modèle tourne d'un bloc autour d'un de ses bords
+    /// verticaux. Ses séquences ont leurs propres noms ([`swing`]) : pour le jeu, elle reste sans séquence.
+    pub fn hinged(vfs: &VirtualFileSystem, path: &str) -> Option<Self> {
+        let model = nif::parse_articulated(&vfs.read_mesh(path).ok()?).ok()?;
+        let spheres = model.model.submeshes.iter().map(super::world::submesh_bounding_sphere).collect();
+        let boxes: Vec<_> = model.model.submeshes.iter().map(extent).collect();
+        let still = NifTransform::identity();
+        let sequences = swings(union(boxes.iter())?, &[(LEAF.into(), still, still)]);
+        let parts = model.model.submeshes.len();
+        Some(Self {
+            // La piste d'une racine se lit en chemin parcouru depuis son début, voir `Mechanism::pose` : le
+            // battant pend donc sous un nœud immobile, sans quoi se fermer partirait de la porte close.
+            skeleton: Skeleton { bones: vec![
+                nif::Bone { name: "Chambranle".into(), parent: None, rest: still },
+                nif::Bone { name: LEAF.into(), parent: Some(0), rest: still },
+            ] },
+            bones: vec![Some(1); parts],
+            names: vec![String::new(); parts],
+            spheres,
+            boxes,
+            solids: model.solids.into_iter().map(|(_, mesh)| (Some(1), mesh)).collect(),
+            lights: vec![Vec::new(); sequences.len()],
+            sequences,
+            ambient: None,
+            unrest: vec![still; 2],
+        })
+    }
+
+    /// Ajoute à une porte du jeu les façons de s'ouvrir des portes sans séquence. Au saloon, la porte du dehors
+    /// et celle du dedans s'ouvrent chacune loin du joueur, donc l'une vers la salle et l'autre vers la rue :
+    /// ouvertes ensemble, il faut que l'une suive l'autre.
+    fn versatile(mut self) -> Self {
+        let Some(open) = self.sequence("Open") else { return self };
+        let moved: Vec<usize> = self.sequences[open].tracks.iter().filter_map(|t| self.skeleton.find(&t.bone)).collect();
+        let bones = &self.skeleton.bones;
+        let above = |bone: usize| std::iter::successors(bones[bone].parent, |&up| bones[up].parent).any(|up| moved.contains(&up));
+        let world = self.skeleton.rest_pose();
+        let hung: Vec<_> = moved.iter().filter(|&&bone| !above(bone))
+            .filter_map(|&bone| Some((bones[bone].name.clone(), world[bones[bone].parent?], bones[bone].rest)))
+            .collect();
+        let Some(leaf) = self.leaf_box().filter(|_| !hung.is_empty()) else { return self };
+        self.sequences.extend(swings(leaf, &hung));
+        self.lights.resize(self.sequences.len(), Vec::new());
+        self
+    }
+
+    /// Ces sous-maillages bougent-ils quand la porte s'ouvre ? Le chambranle, lui, reste.
+    fn leaves(&self) -> Vec<bool> {
+        let moved: Vec<usize> = match self.sequence("Open") {
+            Some(open) => self.sequences[open].tracks.iter().filter_map(|t| self.skeleton.find(&t.bone)).collect(),
+            None => vec![1],
+        };
+        let hangs = |mut bone: usize| loop {
+            if moved.contains(&bone) {
+                return true;
+            }
+            match self.skeleton.bones.get(bone).and_then(|b| b.parent) {
+                Some(parent) => bone = parent,
+                None => return false,
+            }
+        };
+        self.bones.iter().map(|bone| bone.is_some_and(hangs)).collect()
+    }
+
+    /// La boîte fermée de ce qui s'ouvre, dans le repère du modèle.
+    pub fn leaf_box(&self) -> Option<([f32; 3], [f32; 3])> {
+        let leaves = self.leaves();
+        union(self.boxes.iter().zip(leaves).filter(|(_, leaf)| *leaf).map(|(bounds, _)| bounds))
     }
 
     /// Combien de numéros de corps réclame chaque exemplaire.
@@ -141,17 +215,106 @@ fn fades_out(sequences: &[Animation], name: &str) -> bool {
     ends.0 < 0.05 && ends.1 > 0.95
 }
 
-/// Lit d'un coup les mécanismes d'une série de modèles. Ceux qui ne bougent pas n'y figurent pas.
+/// Lit d'un coup les mécanismes d'une série de modèles. Ceux qui ne bougent pas n'y figurent pas, sauf
+/// ceux de `doors`, qui sont des portes de passage : à ceux-là on donne des gonds.
 pub fn load_mechanisms<'a>(
     vfs: &VirtualFileSystem,
     paths: impl Iterator<Item = &'a String>,
+    doors: &HashSet<String>,
 ) -> HashMap<String, Arc<Mechanism>> {
     use rayon::prelude::*;
     let paths: Vec<&String> = paths.collect();
-    paths
-        .into_par_iter()
-        .filter_map(|path| Some((path.clone(), Arc::new(Mechanism::load(vfs, path)?))))
-        .collect()
+    let read = |path: &String| {
+        match (Mechanism::load(vfs, path), doors.contains(path)) {
+            (Some(own), true) => Some(own.versatile()),
+            (None, true) => Mechanism::hinged(vfs, path),
+            (own, false) => own,
+        }
+    };
+    paths.into_par_iter().filter_map(|path| Some((path.clone(), Arc::new(read(path)?)))).collect()
+}
+
+/// Le nœud des portes à qui l'on donne des gonds.
+const LEAF: &str = "Battant";
+/// Le temps que met une telle porte à s'ouvrir, en secondes : celui des portes animées du jeu.
+const SWING: f32 = 0.9;
+
+/// La séquence qui fait tourner une porte sans séquence : ses gonds sur le bord haut ou bas de son grand
+/// axe, le sens, et si elle s'ouvre ou se ferme.
+pub fn swing(right: bool, clockwise: bool, open: bool) -> String {
+    let of = |yes: bool, a: &'static str, b: &'static str| if yes { a } else { b };
+    format!("{}{}{}", of(open, "Ouvre", "Ferme"), of(right, "Haut", "Bas"), of(clockwise, "Horaire", "Direct"))
+}
+
+/// Les quatre façons de tourner d'un battant de cette boîte, ouverture et fermeture. `hung` : les nœuds qui le
+/// portent, avec la place de leur parent dans le modèle et leur pose de repos.
+fn swings((low, high): ([f32; 3], [f32; 3]), hung: &[(String, NifTransform, NifTransform)]) -> Vec<Animation> {
+    let (thin, wide) = if high[0] - low[0] < high[1] - low[1] { (0, 1) } else { (1, 0) };
+    let mut sequences = Vec::new();
+    for (edge, right) in [(low[wide], false), (high[wide], true)] {
+        let mut hinge = [0.0; 3];
+        hinge[wide] = edge;
+        hinge[thin] = (low[thin] + high[thin]) / 2.0;
+        for clockwise in [false, true] {
+            for open in [true, false] {
+                sequences.push(turning(swing(right, clockwise, open), hinge, clockwise, open, hung));
+            }
+        }
+    }
+    sequences
+}
+
+/// Un quart de tour autour d'un axe vertical du modèle, en dix-sept clés : entre deux, le bord des gonds ne
+/// s'écarte pas du chambranle d'un centième d'unité.
+fn turning(name: String, hinge: [f32; 3], clockwise: bool, open: bool, hung: &[(String, NifTransform, NifTransform)]) -> Animation {
+    const KEYS: usize = 16;
+    let full = 95f32.to_radians() * if clockwise { -1.0 } else { 1.0 };
+    let mut keys = vec![(Vec::new(), Vec::new()); hung.len()];
+    for key in 0..=KEYS {
+        let t = key as f32 / KEYS as f32;
+        // Une main la pousse, puis elle s'arrête d'elle-même.
+        let eased = t * t * (3.0 - 2.0 * t);
+        let angle = full * if open { eased } else { 1.0 - eased };
+        let (s, c) = angle.sin_cos();
+        let [x, y, _] = hinge;
+        let turn = NifTransform::from_quaternion(
+            [(angle / 2.0).cos(), 0.0, 0.0, (angle / 2.0).sin()],
+            [x - (x * c - y * s), y - (x * s + y * c), 0.0],
+            1.0,
+        );
+        for ((_, parent, rest), (rotation, translation)) in hung.iter().zip(&mut keys) {
+            let placed = NifTransform::combine(&turn, &NifTransform::combine(parent, rest));
+            let local = NifTransform::combine(&parent.inverse(), &placed);
+            let mut q = local.to_quaternion();
+            // Les deux quaternions opposés disent la même rotation : prendre le plus proche du précédent.
+            if rotation.last().is_some_and(|(_, last): &(f32, [f32; 4])| (0..4).map(|k| last[k] * q[k]).sum::<f32>() < 0.0) {
+                q = q.map(|v| -v);
+            }
+            rotation.push((t * SWING, q));
+            translation.push((t * SWING, local.translation));
+        }
+    }
+    let tracks = hung.iter().zip(keys).map(|((bone, ..), (rotation, translation))| nif::BoneTrack {
+        bone: bone.clone(),
+        translation: nif::Curve::Keys(translation),
+        rotation: nif::Curve::Keys(rotation),
+        ..Default::default()
+    });
+    Animation { name, start: 0.0, stop: SWING, tracks: tracks.collect(), ..Default::default() }
+}
+
+fn extent(part: &nif::NifSubMesh) -> [[f32; 3]; 2] {
+    part.positions.iter().fold([[f32::MAX; 3], [f32::MIN; 3]], |[low, high], p| {
+        [std::array::from_fn(|k| low[k].min(p[k])), std::array::from_fn(|k| high[k].max(p[k]))]
+    })
+}
+
+fn union<'a>(boxes: impl Iterator<Item = &'a [[f32; 3]; 2]>) -> Option<([f32; 3], [f32; 3])> {
+    let filled = boxes.filter(|b| b[0][0] <= b[1][0]).copied();
+    let all = filled.reduce(|a, b| {
+        [std::array::from_fn(|k| a[0][k].min(b[0][k])), std::array::from_fn(|k| a[1][k].max(b[1][k]))]
+    })?;
+    Some((all[0], all[1]))
 }
 
 /// Les objets de base dont le modèle peut avoir des séquences à jouer.
@@ -160,6 +323,12 @@ pub fn may_move(contents: &EsmContents, base: u32) -> bool {
         .base_objects
         .get(&base)
         .is_some_and(|base| matches!(&base.kind, b"DOOR" | b"CONT" | b"ACTI" | b"TERM" | b"TACT" | b"FURN"))
+}
+
+/// Les modèles des portes qui mènent ailleurs, parmi ces références.
+pub fn passages<'a>(contents: &EsmContents, references: impl Iterator<Item = &'a crate::formats::esm::Reference>) -> HashSet<String> {
+    let doors = references.filter(|r| r.teleport.is_some()).filter_map(|r| contents.base_objects.get(&r.base_id));
+    doors.filter(|base| &base.kind == b"DOOR").map(|base| base.model.clone()).collect()
 }
 
 /// Une pièce posée dans le monde.
@@ -373,6 +542,88 @@ impl Fixtures {
         }
     }
 
+    /// La boîte fermée de ce qui s'ouvre dans une porte, dans le repère du modèle, et sa pose.
+    pub fn leaf(&self, form: u32) -> Option<(NifTransform, [f32; 3], [f32; 3])> {
+        let fixture = &self.list[*self.by_form.get(&form)?];
+        let (low, high) = fixture.mechanism.leaf_box()?;
+        Some((fixture.placement, low, high))
+    }
+
+    /// Où finit le milieu du battant quand cette séquence s'achève, dans le monde.
+    pub fn leaf_after(&self, form: u32, sequence: &str) -> Option<[f32; 3]> {
+        let fixture = &self.list[*self.by_form.get(&form)?];
+        let mechanism = &fixture.mechanism;
+        let number = mechanism.sequence(sequence)?;
+        let mut pose: Vec<NifTransform> = mechanism.skeleton.bones.iter().map(|b| b.rest).collect();
+        mechanism.pose(&mut pose, number, mechanism.sequences[number].stop);
+        let world = mechanism.skeleton.to_world(&pose);
+        let leaves = mechanism.leaves();
+        let parts = mechanism.bones.iter().zip(&mechanism.boxes).zip(leaves).filter(|(_, leaf)| *leaf);
+        let centres: Vec<[f32; 3]> = parts
+            .filter_map(|((bone, [low, high]), _)| {
+                let bone = (*bone)?;
+                let at = NifTransform::combine(&fixture.placement, &NifTransform::combine(&world[bone], &mechanism.unrest[bone]));
+                (low[0] <= high[0]).then(|| at.apply_point(std::array::from_fn(|k| (low[k] + high[k]) / 2.0)))
+            })
+            .collect();
+        let count = centres.len() as f32;
+        (count > 0.0).then(|| std::array::from_fn(|k| centres.iter().map(|c| c[k]).sum::<f32>() / count))
+    }
+
+    /// Où en est la séquence en cours, de 0 à 1. `None` si rien ne bouge.
+    pub fn progress(&self, form: u32) -> Option<f32> {
+        let fixture = &self.list[*self.by_form.get(&form)?];
+        let (number, now) = fixture.playing?;
+        let Animation { start, stop, .. } = &fixture.mechanism.sequences[number];
+        Some(((now - start) / (stop - start).max(1e-3)).clamp(0.0, 1.0))
+    }
+
+    /// Reprend une séquence en route, sans son bruit : une porte qu'on passe pendant qu'elle s'ouvre finit
+    /// de s'ouvrir de l'autre côté.
+    pub fn play_from(&mut self, form: u32, sequence: &str, progress: f32) {
+        if !self.play(form, sequence) {
+            return;
+        }
+        let fixture = &mut self.list[self.by_form[&form]];
+        if let Some((number, now)) = &mut fixture.playing {
+            let Animation { start, stop, .. } = &fixture.mechanism.sequences[*number];
+            *now = start + (stop - start) * progress;
+        }
+    }
+
+    /// Met une porte à un point de sa course, sans la jouer : elle suit sa jumelle, à qui le bruit revient.
+    pub fn follow(&mut self, form: u32, sequence: &str, progress: f32, renderer: &mut Renderer, collision: &mut CollisionWorld) {
+        let Some(&index) = self.by_form.get(&form) else { return };
+        let fixture = &mut self.list[index];
+        let Some(sequence) = fixture.mechanism.sequence(sequence) else { return };
+        (fixture.playing, fixture.displaced) = (None, true);
+        self.moving.retain(|&i| i != index);
+        let Animation { start, stop, .. } = &fixture.mechanism.sequences[sequence];
+        let now = start + (stop - start) * progress;
+        fixture.mechanism.pose(&mut fixture.pose, sequence, now);
+        fixture.mechanism.fade(&mut fixture.faded, sequence, now);
+        fixture.apply(renderer, collision);
+    }
+
+    /// Les numéros de corps de ce qui s'ouvre dans une porte.
+    pub fn leaf_bodies(&self, form: u32) -> Vec<u32> {
+        let Some(&index) = self.by_form.get(&form) else { return Vec::new() };
+        let fixture = &self.list[index];
+        let leaves = fixture.mechanism.leaves();
+        (fixture.handles..).zip(leaves).filter(|(_, leaf)| *leaf).map(|(body, _)| body).collect()
+    }
+
+    /// Remet une porte dans la pose du plugin, sans la jouer.
+    pub fn rest(&mut self, form: u32, renderer: &mut Renderer, collision: &mut CollisionWorld) {
+        let Some(&index) = self.by_form.get(&form) else { return };
+        let fixture = &mut self.list[index];
+        self.moving.retain(|&i| i != index);
+        (fixture.playing, fixture.displaced) = (None, false);
+        fixture.pose = fixture.mechanism.skeleton.bones.iter().map(|b| b.rest).collect();
+        fixture.faded.fill(false);
+        fixture.apply(renderer, collision);
+    }
+
     /// A-t-elle des corps solides qui suivent ses nœuds ?
     pub fn is_solid(&self, form: u32) -> bool {
         self.by_form.get(&form).is_some_and(|&i| !self.list[i].solids.is_empty())
@@ -563,7 +814,7 @@ mod tests {
             .filter(|b| &b.kind == b"DOOR")
             .map(|b| b.model.to_lowercase())
             .collect();
-        let doors = load_mechanisms(&vfs, paths.iter());
+        let doors = load_mechanisms(&vfs, paths.iter(), &HashSet::new());
         assert!(doors.len() > 60, "{} portes animées", doors.len());
         let (mut opening, mut jumps, mut stuck) = (0, Vec::new(), Vec::new());
         for (path, door) in &doors {

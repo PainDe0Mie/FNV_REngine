@@ -427,7 +427,6 @@ impl App {
             self.muzzle_flash(eye, forward);
         }
 
-        let player = self.scene.machine.player_form();
         // Un seul relevé par victime, même pour une décharge de chevrotine.
         let mut poses = HashMap::new();
         let projectiles = if thrown { 1 } else { weapon.projectiles };
@@ -443,42 +442,61 @@ impl App {
         }
         for shot in 0..projectiles {
             let direction = self.scatter(forward, spread, shot);
-            let struck = self.trace(eye, direction);
-            match struck {
-                Struck::Reference(target, distance) => {
-                    println!("[Armes] Touché : 0x{target:08X} à {distance:.0} unités.");
-                    if self.scene.machine.is_dead(target) {
-                        // Tombé, le corps dit lui-même ce que la balle touche ; mort à l'instant, sous
-                        // les plombs d'avant, il est encore debout.
-                        let pose = poses.entry(target).or_insert_with(|| self.pose_of(&data, target, eye));
-                        let part = along_ray(eye, direction, pose);
-                        self.desecrate(target, eye, direction, part, form, 1.0);
-                        self.show_impact(if shot < 2 { form } else { 0 }, eye, direction, &struck);
-                        continue;
-                    }
-                    let damage = self.scene.machine.hit(target, player, form);
-                    self.shove(target, std::array::from_fn(|k| eye[k] + direction[k] * distance), direction, form, damage);
-                    if damage > 0. {
-                        let pose = poses.entry(target).or_insert_with(|| self.pose_of(&data, target, eye));
-                        if let Some(part) = along_ray(eye, direction, pose) {
-                            self.scene.machine.wound(target, part, damage, form, player);
-                            self.maim(target, part, form);
-                        }
-                    }
+            // La porte ouverte laisse passer la balle : elle finit sa course là-bas, dans ce lieu-là.
+            let here = self.scene.here;
+            let (eye, direction) = match self.past_threshold(eye, direction) {
+                Some((cell, at, way)) => {
+                    self.scene.here = cell;
+                    (at, way)
                 }
-                Struck::Loose(_, distance) => println!("[Armes] Objet touché à {distance:.0} unités."),
-                Struck::Scenery(distance, ..) => println!("[Armes] Balle arrêtée par le décor à {distance:.0} unités."),
-                Struck::Nothing => {}
-            }
-            // Neuf plombs font un seul fracas : deux chocs suffisent à le dire.
-            self.show_impact(if shot < 2 { form } else { 0 }, eye, direction, &struck);
-            self.knock_at(&struck, eye, direction, form);
+                None => (eye, direction),
+            };
+            self.land_shot(&data, form, shot, eye, direction, &mut poses);
+            self.scene.here = here;
         }
         self.apply_script_effects();
         // Le chargeur vidé par ce tir se recharge de lui-même, comme dans le jeu.
         if uses_ammo && self.scene.machine.player().clip < weapon.ammo_use {
             self.start_reload(&weapon);
         }
+    }
+
+    /// Une balle arrive au bout de sa course, dans le lieu où elle est.
+    fn land_shot<'a>(
+        &mut self, data: &'a EsmContents, form: u32, shot: u32, eye: [f32; 3], direction: [f32; 3],
+        poses: &mut HashMap<u32, Vec<(&'a Part, [f32; 3])>>,
+    ) {
+        let player = self.scene.machine.player_form();
+        let struck = self.trace(eye, direction);
+        match struck {
+            Struck::Reference(target, distance) => {
+                println!("[Armes] Touché : 0x{target:08X} à {distance:.0} unités.");
+                if self.scene.machine.is_dead(target) {
+                    // Tombé, le corps dit lui-même ce que la balle touche ; mort à l'instant, sous
+                    // les plombs d'avant, il est encore debout.
+                    let pose = poses.entry(target).or_insert_with(|| self.pose_of(data, target, eye));
+                    let part = along_ray(eye, direction, pose);
+                    self.desecrate(target, eye, direction, part, form, 1.0);
+                    self.show_impact(if shot < 2 { form } else { 0 }, eye, direction, &struck);
+                    return;
+                }
+                let damage = self.scene.machine.hit(target, player, form);
+                self.shove(target, std::array::from_fn(|k| eye[k] + direction[k] * distance), direction, form, damage);
+                if damage > 0. {
+                    let pose = poses.entry(target).or_insert_with(|| self.pose_of(data, target, eye));
+                    if let Some(part) = along_ray(eye, direction, pose) {
+                        self.scene.machine.wound(target, part, damage, form, player);
+                        self.maim(target, part, form);
+                    }
+                }
+            }
+            Struck::Loose(_, distance) => println!("[Armes] Objet touché à {distance:.0} unités."),
+            Struck::Scenery(distance, ..) => println!("[Armes] Balle arrêtée par le décor à {distance:.0} unités."),
+            Struck::Nothing => {}
+        }
+        // Neuf plombs font un seul fracas : deux chocs suffisent à le dire.
+        self.show_impact(if shot < 2 { form } else { 0 }, eye, direction, &struck);
+        self.knock_at(&struck, eye, direction, form);
     }
 
     /// Une grenade part de la main, une mine tombe aux pieds, une roquette file vers ce qu'on vise.
@@ -700,7 +718,7 @@ impl App {
         self.trace_within(eye, direction, spared, SHOT_RANGE)
     }
 
-    fn trace_within(&self, eye: [f32; 3], direction: [f32; 3], spared: u32, limit: f32) -> Struck {
+    pub(crate) fn trace_within(&self, eye: [f32; 3], direction: [f32; 3], spared: u32, limit: f32) -> Struck {
         // Le décor et, dehors, le relief : les deux arrêtent les balles. Le rayon contre les
         // triangles du terrain est celui d'Adamit0 (`CollisionWorld::ray_surface`).
         let ground = self.scene.relief();

@@ -728,18 +728,18 @@ fn installed_display_menu() {
             click(&mut menu, Hit::Back);
             draw(&mut menu);
             click(&mut menu, Hit::Row(5));
-            assert!(!menu.options.display.current.windows);
+            assert!(!menu.options.display.current.interiors);
             menu.options.input(Input::Move(4));
             for (target, expected) in [(Hit::Arrow(4, 1), true), (Hit::Row(4), false), (Hit::Row(4), true)] {
                 draw(&mut menu);
                 click(&mut menu, target);
-                assert_eq!(menu.options.display.current.windows, expected);
+                assert_eq!(menu.options.display.current.interiors, expected);
             }
             click(&mut menu, Hit::Back);
             assert!(menu.options.page == Edit(Display) && menu.options.selected == 5);
             draw(&mut menu);
             click(&mut menu, Hit::Defaults);
-            assert!(!menu.options.display.current.windows);
+            assert!(!menu.options.display.current.interiors);
             assert!(menu.options.display.current.smooth);
             assert_eq!(menu.options.display.current.models, crate::game::display::Display::default().models);
             assert_eq!(menu.options.display.current.texture_side(), 1024);

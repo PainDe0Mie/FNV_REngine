@@ -240,6 +240,14 @@ impl Player {
         lift
     }
 
+    /// Lui fait passer une porte ouverte, avec tout son élan.
+    pub fn carry(&mut self, seam: &crate::render::windows::Seam) {
+        self.feet = seam.carry(self.feet);
+        self.drift = seam.outward(self.drift);
+        let [x, y, _] = seam.outward([self.push[0], self.push[1], 0.0]);
+        self.push = [x, y];
+    }
+
     /// Le projette à cette vitesse, en unités par seconde.
     pub fn throw(&mut self, velocity: [f32; 3]) {
         self.jumping = false;

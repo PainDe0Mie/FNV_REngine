@@ -110,6 +110,7 @@ mod play;
 mod pockets;
 mod options;
 mod pace;
+mod passage;
 mod pad;
 mod hires;
 mod crash;
@@ -762,6 +763,8 @@ struct Scene {
     next_location: u16,
     /// Les maisons dont on voit l'intérieur par les vitres.
     street: street::Street,
+    /// La porte ouverte sur un autre lieu : on ne vise plus que son battant.
+    ajar: Option<u32>,
 }
 
 impl Scene {
@@ -1797,6 +1800,8 @@ struct App {
     cues: score::Cues,
     commutes: commute::Commutes,
     company: company::Company,
+    /// La porte ouverte par où l'on passe sans chargement.
+    passage: Option<passage::Passage>,
     /// Un script a mis fin à la partie : on rentre au menu à la fin de l'image.
     over: bool,
     /// Par habitant, le paquet de dialogue qui a déjà abordé le joueur.
@@ -1898,6 +1903,7 @@ impl App {
             cues: Default::default(),
             commutes: Default::default(),
             company: Default::default(),
+            passage: None,
             over: false,
             greeted: HashMap::new(),
             opts,
@@ -2985,13 +2991,20 @@ impl App {
                 }
                 self.console.print(format!("Animations, {what} : {level}."));
             }
-            Cmd::Vitres(enabled) => {
+            Cmd::Interieurs(enabled) => {
                 let display = &mut self.menu.options.display.current;
-                display.windows = enabled;
+                display.interiors = enabled;
                 if let Some(renderer) = self.renderer.as_mut() {
                     renderer.set_display(*display);
                 }
-                self.console.print(if enabled { "On voit à travers les vitres." } else { "Vitres d'origine." });
+                self.console.print(if enabled { "Intérieurs chargés : les vitres les montrent, les portes y mènent." } else { "Vitres et portes d'origine." });
+            }
+            Cmd::Regarder(yaw, pitch) => {
+                if let Some(renderer) = self.renderer.as_mut() {
+                    let eye = renderer.camera().position;
+                    renderer.set_camera_pose(eye, yaw, pitch);
+                }
+                self.aim_now();
             }
             Cmd::Rebonds(enabled) => {
                 if let Some(renderer) = self.renderer.as_mut() {
@@ -3834,9 +3847,15 @@ impl App {
     /// Renvoie `false` si le lieu n'a pas pu être ouvert — la porte reste alors close et le joueur
     /// où il est, ce qui vaut mieux que de le déposer dans le vide.
     fn go_to(&mut self, cell: u32) -> bool {
+        self.enter_place(cell, false)
+    }
+
+    /// `through` : le joueur passe une porte ouverte. Ce qu'il entendait continue.
+    fn enter_place(&mut self, cell: u32, through: bool) -> bool {
         if cell == self.scene.here {
             return true;
         }
+        self.drop_passage();
         if self.wake.is_some() {
             self.end_wake();
         }
@@ -3883,22 +3902,11 @@ impl App {
                 self.scene.sky.atmosphere(),
             ),
         };
-        // Les fenêtres ne montrent que ce qui est chargé, et le dehors l'est toujours.
-        let outlook = self.scene.interiors.get(&cell).and_then(|mounted| {
-            Some(render::windows::Outlook {
-                place: 0,
-                amount: 1.0,
-                looks: vec![render::windows::Look { seam: mounted.seam?, openings: mounted.openings.clone() }],
-                atmosphere: self.scene.sky.atmosphere(),
-                lights: self.scene.lights_of(0),
-            })
-            .filter(|outlook| outlook.looks.iter().any(|look| !look.openings.is_empty()))
-        });
         if let Some(renderer) = self.renderer.as_mut() {
             renderer.enter(location, open);
-            if let Some(outlook) = outlook {
-                renderer.look_out(outlook);
-            }
+        }
+        self.show_outside();
+        if let Some(renderer) = self.renderer.as_mut() {
             renderer.set_lights(lights);
             // Tout de suite, et pas à l'image suivante : une capture d'écran ne passe pas par la
             // boucle de jeu, et montrerait sinon le ciel de la Mojave au plafond du saloon.
@@ -3913,8 +3921,10 @@ impl App {
         }
         // Le décor sonore change de lieu avec le reste : le vent du désert n'a rien à faire dans
         // une cave, et le générateur de la cave rien à faire dehors.
-        self.audio.set_emitters(emitters);
-        self.audio.hush(|form| self.scene.machine.is_present(form));
+        if !through {
+            self.audio.set_emitters(emitters);
+            self.audio.hush(|form| self.scene.machine.is_present(form));
+        }
         let where_to = match name.is_empty() {
             true => "Retour à l'extérieur.".to_string(),
             false => format!("Vous entrez : {name}."),
@@ -3924,6 +3934,24 @@ impl App {
         true
     }
 
+    /// Ouvre les fenêtres de la pièce où l'on est.
+    pub(crate) fn show_outside(&mut self) {
+        // Les fenêtres ne montrent que ce qui est chargé, et le dehors l'est toujours.
+        let outlook = self.scene.interiors.get(&self.scene.here).and_then(|mounted| {
+            Some(render::windows::Outlook {
+                place: 0,
+                amount: 1.0,
+                looks: vec![render::windows::Look { seam: mounted.seam?, openings: mounted.openings.clone(), door: None }],
+                atmosphere: self.scene.sky.atmosphere(),
+                lights: self.scene.lights_of(0),
+            })
+            .filter(|outlook| outlook.looks.iter().any(|look| !look.openings.is_empty()))
+        });
+        if let (Some(outlook), Some(renderer)) = (outlook, self.renderer.as_mut()) {
+            renderer.look_out(outlook);
+        }
+    }
+
     /// Recalcule ce que le réticule désigne.
     ///
     /// Un seul endroit pour deux appelants — la boucle de jeu et la capture d'écran — parce qu'une
@@ -3931,7 +3959,14 @@ impl App {
     fn aim_now(&mut self) {
         let Some(renderer) = self.renderer.as_ref() else { return };
         let camera = renderer.camera();
-        let (eye, forward) = (camera.position, camera.forward());
+        let (mut eye, forward) = (camera.position, camera.forward());
+        // En vue extérieure le bras part du joueur : la caméra, deux mètres derrière lui, lui prendrait
+        // toute sa portée et ne laisserait ouvrir aucune porte.
+        if self.third_person {
+            let feet = self.player.feet;
+            let ahead: f32 = (0..3).map(|k| (feet[k] + if k == 2 { 60.0 } else { 0.0 } - eye[k]) * forward[k]).sum();
+            eye = std::array::from_fn(|k| eye[k] + forward[k] * ahead.max(0.0));
+        }
         let hidden = &self.hidden;
         let machine = &self.scene.machine;
         let found = self.scene.reach_for(eye, forward, &|form| {
@@ -4176,6 +4211,14 @@ impl App {
             Some((mounted.seam.as_ref()?, mounted.openings.as_slice(), &sky))
         }));
         renderer.light_around(self.scene.solid(), ground);
+        if let Some(passage) = &self.passage {
+            let cell = passage.beyond();
+            let ground = self.scene.relief_of(cell);
+            let sun = self.scene.interiors.get(&cell).and_then(|mounted| {
+                Some((mounted.seam.as_ref()?, mounted.openings.as_slice(), &sky))
+            });
+            renderer.light_beyond(sun, self.scene.walls(cell), ground, wait);
+        }
         if wait {
             renderer.settle_light();
         }
@@ -4763,8 +4806,12 @@ impl App {
                 cast.animate(renderer, solid, renderer.camera().position, hour, dt);
             }
             // Et ceux de l'autre côté d'une fenêtre, le temps qu'elle les montre.
+            let beyond = self.passage.as_ref().map(passage::Passage::beyond);
             if let Some(eye) = renderer.eye_beyond() {
-                self.scene.animate_beyond(renderer, eye, dt);
+                self.scene.animate_beyond(renderer, eye, dt, beyond);
+            } else if let Some(place) = beyond {
+                // Dos à la porte ouverte, un compagnon la passe : se retourner ne doit pas montrer son double.
+                self.scene.sync_cast_of(place, renderer, None);
             }
 
             // Les scripts du jeu. Ils tournent après le déplacement, pour que ce qu'ils lisent de
@@ -4801,6 +4848,14 @@ impl App {
         // La vue à la troisième personne replace la caméra derrière le joueur, après son pas et
         // avant ce qui vise depuis la caméra.
         if running {
+            // Passer un seuil change de lieu : ce que les scripts vont lire doit suivre.
+            if self.tick_passage(dt)
+                && let (Some(frame), Some(renderer)) = (&mut script_frame, self.renderer.as_ref())
+            {
+                let camera = renderer.camera();
+                frame.player = if self.player.mode == Mode::God { camera.position } else { self.player.feet };
+                (frame.here, frame.facing) = (self.scene.here, std::f32::consts::FRAC_PI_2 - camera.yaw);
+            }
             self.tick_death(dt);
             self.tick_third_person(body);
             self.tick_playback(real, body);

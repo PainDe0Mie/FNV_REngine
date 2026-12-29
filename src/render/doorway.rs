@@ -372,6 +372,7 @@ mod tests {
             let placed = NifTransform { rotation: super::super::shaders::placement_rotation(r.rotation), translation: r.position, scale: r.scale };
             Doorway::of((placed, low, high), from)
         };
+        let (mut agreeing, mut crossing) = (0, 0);
         let (mut fine, mut total, mut home, mut refused) = (0, 0, Vec::new(), HashMap::<String, usize>::new());
         for (cell, door) in doors.values().filter(|(cell, _)| *cell != 0) {
             let way = door.teleport.unwrap();
@@ -388,6 +389,16 @@ mod tests {
                 continue;
             };
             fine += 1;
+            // Les gonds de chaque côté, ramenés d'ici : la même porte les a au même bord.
+            let hinge = |r: &crate::formats::esm::Reference| {
+                let at = mechanisms.get(&model(r.base_id)?)?.hinge_at()?;
+                Some(NifTransform { rotation: super::super::shaders::placement_rotation(r.rotation), translation: r.position, scale: r.scale }.apply_point(at))
+            };
+            match (hinge(door), hinge(twin)) {
+                (Some(a), Some(b)) if here.along(a) * there.along(b) < 0.0 => agreeing += 1,
+                (Some(_), Some(_)) => crossing += 1,
+                _ => {}
+            }
             if room.starts_with("GS") {
                 // On arrive devant l'autre porte, à portée de pas.
                 let ahead = there.side(way.position);
@@ -399,6 +410,7 @@ mod tests {
         }
         let mut refused: Vec<_> = refused.into_iter().collect();
         refused.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
+        println!("Gonds du même côté dehors et dedans : {agreeing}, opposés : {crossing}.");
         println!("{fine} passages sur {total}. Les autres :");
         refused.iter().take(12).for_each(|(path, count)| println!("  {count:>4} {path}"));
         assert!(fine * 10 > total * 7, "{fine} sur {total}");

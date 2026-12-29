@@ -18,6 +18,7 @@ mod gather;
 pub mod fixtures;
 pub mod face;
 mod indices;
+mod leaves;
 mod lamps;
 mod materials;
 mod meshes;
@@ -39,6 +40,7 @@ mod puffs;
 pub mod props;
 pub mod shaders;
 pub mod sightline;
+pub mod spill;
 pub(crate) mod skin;
 pub mod shadow;
 mod soil;
@@ -1873,6 +1875,9 @@ pub struct Renderer {
     passage: Option<windows::Outlook>,
     /// La part de son battant qu'éclaire déjà l'autre lieu.
     swung: f32,
+    /// La lumière que cette porte et les vitres laissent passer. Voir [`spill`].
+    spill_door: Vec<spill::Spill>,
+    spill_windows: Vec<spill::Spill>,
     /// La caméra portée de l'autre côté pour cette image, si une fenêtre est à l'écran.
     beyond: Vec<windows::View>,
     /// Force du bloom : ce qu'on ajoute de la traîne à l'image. `0` court-circuite sa pyramide.
@@ -2502,6 +2507,8 @@ impl Renderer {
             outlook: None,
             passage: None,
             swung: 0.0,
+            spill_door: Vec::new(),
+            spill_windows: Vec::new(),
             beyond: Vec::new(),
             bloom: 1.0,
             wind_scale: 1.0,
@@ -2868,6 +2875,7 @@ impl Renderer {
         light.apply(&mut uniform, sky);
         uniform.update_lights(lights, camera.position, self.elapsed);
         self.lamps.write(&mut uniform, place);
+        self.write_spill(&mut uniform, place, sky, camera);
         if place != self.here {
             self.bounce_beyond.write(&mut uniform, place);
         } else {

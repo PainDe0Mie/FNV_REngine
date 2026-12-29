@@ -75,6 +75,18 @@ impl Passage {
         self.there.cell
     }
 
+    /// Le lieu et la porte de chaque côté, celui d'ici d'abord.
+    pub(crate) fn sides(&self) -> [(u32, Doorway); 2] {
+        [&self.here, &self.there].map(|side| (side.cell, side.door))
+    }
+
+    /// De 0, fermée, à 1. Le jour qui passe grandit comme le sinus de l'angle du battant.
+    pub(crate) fn openness(&self, scene: &Scene) -> f32 {
+        let progress = scene.hinges(self.here.cell).progress(self.here.form).unwrap_or(1.0);
+        let turned = if self.closing { 1.0 - progress } else { progress };
+        (turned.clamp(0.0, 1.0) * std::f32::consts::FRAC_PI_2).sin()
+    }
+
     fn seam(&self) -> Seam {
         self.here.door.seam(&self.there.door)
     }
@@ -122,41 +134,55 @@ impl Scene {
         Ok(Side { cell, form, door, open: "Open".into(), close: "Close".into(), open_sound: item.open_sound, close_sound: item.close_sound })
     }
 
-    /// Donne à chaque battant sa façon de s'ouvrir. Celui qu'on pousse garde la sienne s'il en a une, et sa
-    /// jumelle le suit, sans quoi la porte changerait de côté quand on passe. À défaut, elle s'ouvre vers
-    /// l'autre lieu, du côté où le modèle a son origine.
-    fn hang(&self, here: &mut Side, there: &mut Side) {
-        let own = |side: &Side| self.hinges(side.cell).has(side.form, "Open").then(|| self.hinges(side.cell).leaf_after(side.form, "Open")).flatten();
-        let away = |side: &Side| -> [f32; 3] {
-            let door = &side.door;
-            let origin = self.hinges(side.cell).position(side.form).unwrap_or(door.foot);
-            let edge = if door.along(origin) < 0.0 { -door.half } else { door.half };
-            let across = door.across();
-            std::array::from_fn(|k| door.foot[k] + across[k] * edge - door.normal[k] * door.half)
+    /// Donne à chaque battant sa façon de s'ouvrir. Celui qu'on pousse tourne autour de ses propres gonds, à
+    /// l'opposé du joueur : la porte de Doc, ouverte du couloir, le coinçait derrière elle. Sa jumelle doit
+    /// finir au même endroit, sans quoi la porte changerait de côté quand on passe. Rend `true` si pour cela elle
+    /// tourne autour de sa poignée : il faut alors la retourner. Une porte qui ne dit pas où sont ses gonds
+    /// prend ceux de l'autre.
+    fn hang(&self, here: &mut Side, there: &mut Side) -> bool {
+        /// Une façon de s'ouvrir : ses deux séquences, où finit le battant, et ce qu'elle a de fâcheux.
+        #[derive(Clone)]
+        struct Way {
+            /// Tourne autour de la poignée.
+            wrong: bool,
+            open: String,
+            close: String,
+            at: [f32; 3],
+            fault: f32,
+        }
+        let ways = |side: &Side, wrong: f32| -> Vec<Way> {
+            let hinges = self.hinges(side.cell);
+            let own = ("Open".to_string(), "Close".to_string(), hinges.is_turned(side.form), 0.0);
+            // À choisir entre deux, la séquence du jeu, qui a ses poignées et ses verrous.
+            let given = [false, true].into_iter().flat_map(|right| [false, true].map(|clockwise| {
+                let reversed = hinges.hinge(side.form).is_some_and(|edge| edge != right);
+                (fixtures::swing(right, clockwise, true), fixtures::swing(right, clockwise, false), reversed, 0.2)
+            }));
+            let all = std::iter::once(own).chain(given);
+            let way = |(open, close, reversed, fault): (String, String, bool, f32)| {
+                let fault = fault + if reversed { wrong } else { 0.0 };
+                Some(Way { at: hinges.leaf_after(side.form, &open)?, open, close, wrong: reversed, fault })
+            };
+            all.filter_map(way).collect()
         };
         let seam = here.door.seam(&there.door);
-        let back = there.door.seam(&here.door);
-        let (mine, theirs) = (own(here), own(there));
-        let mut goal = match (mine, theirs) {
-            (Some(at), _) => at,
-            (None, Some(at)) => back.carry(at),
-            (None, None) => away(here),
-        };
-        // Jamais vers celui qui la pousse : la porte de Doc, ouverte du couloir, le coinçait derrière elle.
-        let toward = here.door.side(goal).max(0.0);
-        goal = std::array::from_fn(|k| goal[k] - 2.0 * toward * here.door.normal[k]);
-        for (side, own, goal) in [(here, mine, goal), (there, theirs, seam.carry(goal))] {
-            let gap = |at: [f32; 3]| (at[0] - goal[0]).hypot(at[1] - goal[1]);
-            if own.is_some_and(|at| gap(at) < 0.5 * side.door.half) {
-                continue;
+        let half = here.door.half;
+        let mut best: Option<(f32, Way, Way)> = None;
+        for mine in ways(here, 6.0) {
+            let toward = if here.door.side(mine.at) > 0.2 * half { 3.0 } else { 0.0 };
+            let goal = seam.carry(mine.at);
+            for theirs in ways(there, 1.0) {
+                let gap = (theirs.at[0] - goal[0]).hypot(theirs.at[1] - goal[1]) / half;
+                let cost = mine.fault + toward + theirs.fault + 1.5 * gap;
+                if best.as_ref().is_none_or(|(least, ..)| cost < *least) {
+                    best = Some((cost, mine.clone(), theirs));
+                }
             }
-            let ways = [(false, false), (false, true), (true, false), (true, true)];
-            let after = |&(right, clockwise): &(bool, bool)| self.hinges(side.cell).leaf_after(side.form, &fixtures::swing(right, clockwise, true));
-            let best = ways.into_iter().filter_map(|way| Some((way, gap(after(&way)?)))).min_by(|a, b| a.1.total_cmp(&b.1));
-            let Some(((right, clockwise), _)) = best else { continue };
-            side.open = fixtures::swing(right, clockwise, true);
-            side.close = fixtures::swing(right, clockwise, false);
         }
+        let Some((_, mine, theirs)) = best else { return false };
+        (here.open, here.close) = (mine.open, mine.close);
+        (there.open, there.close) = (theirs.open, theirs.close);
+        theirs.wrong
     }
 }
 
@@ -210,7 +236,10 @@ impl App {
         if !(0.6..1.67).contains(&ratio) {
             return Err(format!("elle est {ratio:.1} fois plus large que sa jumelle"));
         }
-        self.scene.hang(&mut here, &mut there);
+        if self.scene.hang(&mut here, &mut there) && let Some(renderer) = self.renderer.as_mut() {
+            let (hinges, solid) = self.scene.hinges_mut(to);
+            hinges.turn_round(there.form, renderer, solid);
+        }
 
         self.audio.play_at(item.open_sound, item.position);
         self.scene.machine.lidded(item.form, true);

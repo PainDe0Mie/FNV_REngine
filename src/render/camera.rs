@@ -239,6 +239,15 @@ pub struct FrameUniform {
     /// son grand axe et de combien on est à côté ; sa demi-largeur, son seuil, son linteau, et l'épaisseur
     /// du mur à effacer. Nulle sans elle. Voir `render::doorway`.
     pub door: [[f32; 4]; 4],
+    /// x = ouvertures qui éclairent d'un autre lieu, y = lampes vues par elles. Voir `render::spill`.
+    pub spill_count: [f32; 4],
+    /// Trois lignes par ouverture : son milieu et sa portée ; sa normale et sa demi-largeur ; sa lueur et sa
+    /// demi-hauteur.
+    pub spill_rects: [[f32; 4]; 3 * super::spill::RECTS],
+    /// Deux lignes par lampe : sa place et jusqu'où elle va derrière l'ouverture ; sa couleur, puis le rang de
+    /// l'ouverture et son atténuation. Et la portée de chacune.
+    pub spill_beams: [[f32; 4]; 2 * super::spill::BEAMS],
+    pub spill_radii: [[f32; 4]; super::spill::BEAMS.div_ceil(4)],
 }
 
 /// Nombre de lumières locales que le shader évalue par fragment.
@@ -330,6 +339,10 @@ impl FrameUniform {
             panes: [[0.0; 4]; 2 + 3 * super::bounce::PANES],
             dusk: [0.0, 0.0, 0.0, 1.0],
             door: [[0.0; 4]; 4],
+            spill_count: [0.0; 4],
+            spill_rects: [[0.0; 4]; 3 * super::spill::RECTS],
+            spill_beams: [[0.0; 4]; 2 * super::spill::BEAMS],
+            spill_radii: [[0.0; 4]; super::spill::BEAMS.div_ceil(4)],
         }
     }
 

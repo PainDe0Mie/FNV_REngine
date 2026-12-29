@@ -304,6 +304,7 @@ pub fn read_model(
             // La matière se lit sur les facettes d'origine. Un lissage et
             // ses biseaux ne doivent pas changer la clé de texture.
             name_materials(&mut model);
+            super::leaves::part(&mut model, path);
             nif::refine::model(&mut model, path, tints.detail);
             // Le feu d'un baril est un effet partagé, que son modèle ne fait que désigner. Les
             // épaves et les décors qui en appellent aussi attendent d'être regardés un par un :

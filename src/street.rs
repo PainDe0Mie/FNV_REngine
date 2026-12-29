@@ -70,6 +70,11 @@ impl Street {
         self.shown.map(|(cell, _)| cell)
     }
 
+    /// Les maisons à vitres qu'on a trouvées.
+    pub(crate) fn facades(&self) -> &[Facade] {
+        self.facades.as_deref().unwrap_or_default()
+    }
+
     /// On quitte la rue : ses vitres se rouvriront en y revenant.
     pub(crate) fn leave(&mut self) {
         self.shown = None;

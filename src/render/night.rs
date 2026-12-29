@@ -86,6 +86,11 @@ impl Lighting {
         }
     }
 
+    /// De 0 le jour à 1 la nuit. Toujours 0 sous un toit.
+    pub fn darkness(self) -> f32 {
+        self.night
+    }
+
     pub fn exposure(self, sky: &Atmosphere) -> f32 {
         const KEY: f32 = 1.5;
         const ADAPTATION: f32 = 0.8;

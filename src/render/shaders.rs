@@ -567,6 +567,11 @@ struct Frame {
     dusk: vec4<f32>,
     // La porte ouverte, relativement à l'œil, voir `render::doorway`
     door: array<vec4<f32>, 4>,
+    // La lumière venue d'un autre lieu par une porte ou une vitre, voir `spill.wgsl`
+    spill_count: vec4<f32>,
+    spill_rects: array<vec4<f32>, 24>,
+    spill_beams: array<vec4<f32>, 24>,
+    spill_radii: array<vec4<f32>, 3>,
 };
 @group(0) @binding(0) var<uniform> frame: Frame;
 
@@ -1117,6 +1122,7 @@ fn local_lights(world_position: vec3<f32>, geometric: vec3<f32>, n: vec3<f32>, e
             }
         }
     }
+    if (frame.spill_count.x > 0.0) { total += spilled(world_position, n); }
     if (matter.kind != KIND_MATTE) {
         if (matter.kind != KIND_HAIR) { specular *= matter.f0; }
         // Dix lampes sans ombre s'additionnent là où une pièce n'en montrerait que deux ou trois :
@@ -1962,6 +1968,7 @@ fn model_shader_with(rays: &str) -> String {
     let veils = include_str!("veils.wgsl");
     let puffs = include_str!("puffs.wgsl");
     let ahead = include_str!("ahead.wgsl");
+    let spill = super::spill::shader();
     let relief = super::relief::shader();
     let soil = super::soil::shader();
     let lamps = super::lamps::reader_shader();
@@ -1972,7 +1979,7 @@ fn model_shader_with(rays: &str) -> String {
          const BRIGHTEST: f32 = {:?};\n\
          const FLAME_GAIN: f32 = {:?};\n\
          const FLAME_DEPTH: f32 = {:?};\n\
-         {WIND_SWAY}{FOLD_NORMAL}{UNFOLD_NORMAL}{GLOW_AND_LAMPS}{MODEL_SHADER_BODY}\n{rays}\n{skin}\n{eyes}\n{water}\n{ground}\n{relief}\n{soil}\n{rocks}\n{materials}\n{veils}\n{puffs}\n{lamps}\n{bounce}\n{ahead}\n{}{}",
+         {WIND_SWAY}{FOLD_NORMAL}{UNFOLD_NORMAL}{GLOW_AND_LAMPS}{MODEL_SHADER_BODY}\n{rays}\n{skin}\n{eyes}\n{water}\n{ground}\n{relief}\n{soil}\n{rocks}\n{materials}\n{veils}\n{puffs}\n{spill}\n{lamps}\n{bounce}\n{ahead}\n{}{}",
         frame_uniform(),
         super::clouds::reader_shader(),
         super::windows::SHELL_MARGIN,

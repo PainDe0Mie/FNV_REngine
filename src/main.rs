@@ -122,6 +122,7 @@ mod sights;
 mod sparring;
 mod stealth;
 mod strays;
+mod spill;
 mod street;
 mod survival;
 mod swim;
@@ -1802,6 +1803,7 @@ struct App {
     company: company::Company,
     /// La porte ouverte par où l'on passe sans chargement.
     passage: Option<passage::Passage>,
+    glow: spill::Glow,
     /// Un script a mis fin à la partie : on rentre au menu à la fin de l'image.
     over: bool,
     /// Par habitant, le paquet de dialogue qui a déjà abordé le joueur.
@@ -1904,6 +1906,7 @@ impl App {
             commutes: Default::default(),
             company: Default::default(),
             passage: None,
+            glow: Default::default(),
             over: false,
             greeted: HashMap::new(),
             opts,
@@ -4523,6 +4526,7 @@ impl App {
                 // donc rien vérifier du réticule ni de ce qu'il désigne.
                 self.advance_third_person();
                 self.tick_street(0.0, true);
+                self.tick_spill(0.0, true);
                 self.tick_light(true);
                 self.pose_residents_beyond();
                 self.aim_now();
@@ -4860,6 +4864,7 @@ impl App {
             self.tick_third_person(body);
             self.tick_playback(real, body);
             self.tick_street(dt, false);
+            self.tick_spill(dt, false);
         }
         self.tick_light(false);
         self.aim_now();
@@ -5144,6 +5149,7 @@ impl ApplicationHandler for App {
                 self.advance_third_person();
             }
             self.tick_street(0.0, true);
+            self.tick_spill(0.0, true);
             self.tick_light(true);
             self.pose_residents_beyond();
             let Some(renderer) = self.renderer.as_mut() else {

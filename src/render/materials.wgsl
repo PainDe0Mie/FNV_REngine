@@ -173,7 +173,10 @@ fn hair_alpha(flags: u32, painted: f32, vertex: f32, uv: vec2<f32>, dx: vec2<f32
     let wide = textureSampleGrad(t_diffuse, s_diffuse, uv, max(abs(dx), vec2<f32>(0.09, 0.0)), max(abs(dy), vec2<f32>(0.0, 0.09))).a;
     // La moitié des mèches va jusqu'au bord, pour que le front ne recule pas. Une patte ou une mèche isolée,
     // que cette lecture large ne voit presque plus, reste entière.
-    let sparse = 0.45 + 0.55 * clamp((wide - 0.40) * 1.75, 0.0, 1.0);
+    // À la tempe, la chevelure finit en pointe, plus étroite que cette lecture : tout y paraissait bord, et la
+    // pointe entière devenait un voile de gaze. Une lecture plus serrée rend plein ce qui a des cheveux autour.
+    let tight = textureSampleGrad(t_diffuse, s_diffuse, uv, max(abs(dx), vec2<f32>(0.035, 0.0)), max(abs(dy), vec2<f32>(0.0, 0.035))).a;
+    let sparse = 0.45 + 0.55 * max(clamp((wide - 0.40) * 1.75, 0.0, 1.0), smoothstep(0.55, 0.92, tight));
     return painted * mix(1.0, sparse, close * smoothstep(0.12, 0.32, wide));
 }
 

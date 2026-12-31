@@ -91,17 +91,22 @@ impl Lighting {
         self.night
     }
 
+    /// La lumière moyenne que reçoit le lieu : celle de ses lampes sous un toit, celle du ciel dehors.
+    pub fn received(self, sky: &Atmosphere) -> f32 {
+        sky.key.unwrap_or_else(|| {
+            let direct = luma(sky.sunlight) * (sky.daylight() + self.moon) * SUN_GAIN;
+            luma(sky.ambient) * self.ambient + direct * 0.4
+        })
+    }
+
     pub fn exposure(self, sky: &Atmosphere) -> f32 {
         const KEY: f32 = 1.5;
         const ADAPTATION: f32 = 0.8;
-        let light = sky.key.unwrap_or_else(|| {
-            let direct = luma(sky.sunlight) * (sky.daylight() + self.moon) * SUN_GAIN;
-            let daylight = luma(sky.ambient) * self.ambient + direct * 0.4;
-            // Une adaptation intégrale annulerait la baisse d'éclairement.
-            // La nuit, stabiliser le gain autour de 1,2 pour garder les
-            // lampes lisibles et les différences entre phases lunaires.
-            daylight + (1.32 - daylight) * self.night
-        });
+        let received = self.received(sky);
+        // Une adaptation intégrale annulerait la baisse d'éclairement.
+        // La nuit, stabiliser le gain autour de 1,2 pour garder les
+        // lampes lisibles et les différences entre phases lunaires.
+        let light = if sky.key.is_some() { received } else { received + (1.32 - received) * self.night };
         KEY / light.max(1e-3).powf(ADAPTATION)
     }
 

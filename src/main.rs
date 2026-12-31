@@ -1143,6 +1143,7 @@ fn save_screenshot(renderer: &mut Renderer, path: &std::path::Path, size: (u32, 
         renderer.stats.instances_total,
         renderer.stats.triangles / 1000
     );
+    println!("[Main] {}", renderer.adaptation_report());
     Ok(())
 }
 
@@ -2964,6 +2965,17 @@ impl App {
                     renderer.set_display(*display);
                 }
                 self.console.print(if enabled { "Teinte d'origine." } else { "Couleurs sans teinte." });
+            }
+            Cmd::Adaptation(choice) => {
+                let display = &mut self.menu.options.display.current;
+                display.adaptive = choice.unwrap_or(display.adaptive);
+                let Some(renderer) = self.renderer.as_mut() else { return };
+                renderer.set_display(*display);
+                self.console.print(match choice {
+                    Some(true) => "L'exposition suit la lumière.".to_string(),
+                    Some(false) => "Exposition fixe.".to_string(),
+                    None => renderer.adaptation_report(),
+                });
             }
             Cmd::Herbe(level) => {
                 let display = &mut self.menu.options.display.current;

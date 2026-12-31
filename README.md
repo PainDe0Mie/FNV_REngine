@@ -252,6 +252,9 @@ se choisissent séparément sur les cartes compatibles.
 - **Éclairage** règle les ombres, l’occlusion, les rayons de lumière, les rebonds,
   les reflets et le lancer de rayons.
 - **Image** règle la teinte, l’exposition et le halo des sources lumineuses.
+  **Exposition auto** l’ajuste à ce que vous regardez, comme un œil : le désert éblouit
+  un instant quand on sort d’une maison, et un recoin sombre se lit mieux. Éteinte,
+  l’exposition ne dépend que de l’heure et du lieu.
 - **Environnement** règle l’herbe, les nuages, le ciel, le vent et **Charger les intérieurs** : on voit dans les maisons par leurs vitres, et leurs portes s’ouvrent sur la pièce, où l’on entre en marchant, sans chargement. La nuit, leur lumière sort par la porte ouverte et par les fenêtres.
 
 La commande `ombres 1024` fixe la résolution des ombres du soleil pour cette

@@ -3,6 +3,7 @@
 pub mod camera;
 mod coarse;
 pub mod effects;
+mod adaptation;
 mod air;
 mod bounce;
 mod cull;
@@ -1866,6 +1867,8 @@ pub struct Renderer {
     /// Correction de luminosité, en multiple de l'exposition que la météo commande. Au-dessus
     /// de 1 l'image s'éclaircit, en dessous elle s'assombrit ; 1 laisse décider l'heure.
     exposure_bias: f32,
+    /// L'œil qui s'habitue à la lumière, par-dessus cette exposition. Voir [`adaptation`].
+    adaptation: adaptation::Adaptation,
     /// Les effets d'image des scripts, à cet instant.
     grade: crate::formats::esm::image::Grade,
     windows: windows::Windows,
@@ -2418,6 +2421,7 @@ impl Renderer {
         let tracer = trace::Tracer::new([&camera_bind_group_layout, &textures.layout, &shadows.read_layout, &post.water_layout]);
         let more = trace::readable(&device);
         let temporal = temporal::Temporal::new(&device, &camera_bind_group_layout);
+        let adaptation = adaptation::Adaptation::new(&device);
 
         Self {
             instance,
@@ -2504,6 +2508,7 @@ impl Renderer {
             ao_strength: 1.0,
             ao_debug: false,
             exposure_bias: 1.0,
+            adaptation,
             grade: Default::default(),
             windows,
             outlook: None,
@@ -2671,6 +2676,9 @@ impl Renderer {
     ///
     /// La lumière dépend de la hauteur des astres et de la phase de lune.
     /// Les lampes d'un intérieur gardent leur réglage propre.
+    ///
+    /// C'est la base. Qui le demande y ajoute une correction mesurée, bornée et lente, qui évite ces
+    /// défauts : voir [`adaptation`].
     fn exposure(&self, sky: &Atmosphere, light: night::Lighting) -> f32 {
         light.exposure(sky) * self.exposure_bias
     }
@@ -2823,7 +2831,8 @@ impl Renderer {
             // L'image du lieu montré sera développée avec l'exposition d'ici : on la ramène à
             // celle qu'elle aurait eue là-bas.
             let exposure = |sky: &Atmosphere| self.exposure(sky, night::Lighting::new(sky)).max(1e-4);
-            uniform.opening = [exposure(&outlook.atmosphere) / exposure(&self.atmosphere), outlook.amount, 0.0, 0.0];
+            let ratio = exposure(&outlook.atmosphere) / exposure(&self.atmosphere);
+            uniform.opening = [ratio * self.contrast(&outlook.atmosphere), outlook.amount, 0.0, 0.0];
             if let Some(door) = outlook.looks.iter().find_map(|look| look.door) {
                 uniform.door = door.uniform(self.camera.position);
                 uniform.door[3][0] = self.swung;
@@ -2897,7 +2906,10 @@ impl Renderer {
         // Seuil et coude en unités d'écran, donc après exposition. Au soleil, le seuil monte à ce
         // que vaut un mur blanc : voir [`night::Lighting::glow_threshold`].
         let exposure = self.exposure(sky, light);
-        uniform.tonemap = [exposure, self.bloom, light.glow_threshold(sky, exposure), 0.25];
+        // Tant que l'œil est ébloui, ce qui dépasse déborde : le seuil est celui de l'œil habitué.
+        let (gain, settled) = self.adaptation.factors();
+        let threshold = light.glow_threshold(sky, exposure * gain.min(settled));
+        uniform.tonemap = [exposure * gain, self.bloom, threshold, 0.25];
         uniform.set_grade(&self.grade, sky.look.as_ref().filter(|_| self.tinted));
         uniform.wind = view_wind(sky, self.wind_scale, self.elapsed);
         self.temporal.write(&mut uniform, camera);
@@ -2987,6 +2999,7 @@ impl Renderer {
             }
         }
         self.tinted = display.tint;
+        self.adaptation.set(display.adaptive);
         self.lively = display.lively;
         self.tuning = display.tuning();
         self.carry = display.carry();
@@ -4124,6 +4137,7 @@ impl Renderer {
     /// grappes de la carte là où un seul suffit — et ce parcours est déjà le poste dominant du
     /// temps processeur par image.
     fn cull_and_upload_instances(&mut self, preview: bool, phase_margin: f32) {
+        self.accustom();
         self.meshes.seal();
         self.slim_down(false);
         self.update_textures(false);
@@ -5194,8 +5208,11 @@ impl Renderer {
         self.stats.draw_calls += shadow_calls;
         self.stats.draw_calls += self.encode_post(&mut encoder, targets, Some(&view));
         self.stats.draw_calls += self.encode_interface(&mut encoder, &view);
+        self.adaptation.encode(&self.device, &mut encoder, &targets.image);
 
         self.queue.submit(std::iter::once(encoder.finish()));
+        self.adaptation.sent();
+        self.adaptation.live = true;
         self.queue.present(output);
         if let Some((event, start, ready)) = self.first_image.take() {
             let sent = start.elapsed();
@@ -5296,9 +5313,11 @@ impl Renderer {
             renderer.stats = renderer.encode_scene(&mut encoder, &targets);
             renderer.stats.draw_calls += shadow_calls;
             renderer.stats.draw_calls += renderer.encode_post(&mut encoder, &targets, Some(&color_view));
+            renderer.adaptation.encode(&renderer.device, &mut encoder, &targets.image);
             let commands = encoder.finish();
             let encoded = Instant::now();
             renderer.queue.submit(std::iter::once(commands));
+            renderer.adaptation.sent();
             renderer.end_offscreen_phase()?;
             let send = send.clone();
             renderer.queue.on_submitted_work_done(move || {
@@ -5383,7 +5402,9 @@ impl Renderer {
             let settings = (r.scale, r.temporal.enabled, r.temporal.upscaling);
             let shot = temporal::for_still(width, settings);
             (r.scale, r.temporal.enabled, r.temporal.upscaling) = shot;
-            let phases = temporal::still_phases(width, height, shot);
+            // Hors de la partie, une première phase sert à mesurer la lumière de l'image.
+            let measured = r.adaptation.enabled && !r.adaptation.live;
+            let phases = temporal::still_phases(width, height, shot).max(1 + u32::from(measured));
             let targets = r.make_targets(width, height);
             let result = r.capture(width, height, &targets, phases, preview);
             (r.scale, r.temporal.enabled, r.temporal.upscaling) = settings;
@@ -5396,11 +5417,12 @@ impl Renderer {
     pub fn render_to_reel(&mut self, width: u32, height: u32) -> Result<Vec<u8>, &'static str> {
         self.offscreen.check()?;
         self.with_fallback(|r| {
-            let targets = r.reel.take().unwrap_or_else(|| {
+            let (targets, phases) = r.reel.take().map_or_else(|| {
                 r.temporal.restart();
-                r.make_targets(width, height)
-            });
-            let result = r.capture(width, height, &targets, 1, false);
+                // La première image de la suite sort déjà à la bonne exposition.
+                (r.make_targets(width, height), 1 + u32::from(r.adaptation.enabled && !r.adaptation.live))
+            }, |targets| (targets, 1));
+            let result = r.capture(width, height, &targets, phases, false);
             r.reel = Some(targets);
             result
         })
@@ -5445,10 +5467,14 @@ impl Renderer {
         self.clouds.encode(&mut encoder);
         let shadow_calls = self.encode_shadows(&mut encoder);
         // La scène est figée : on la redessine à chaque phase, avec la même sélection.
-        for _ in 1..phases {
+        for phase in 1..phases {
             self.encode_scene(&mut encoder, targets);
-            self.encode_post(&mut encoder, targets, None);
+            self.encode_post(&mut encoder, targets, targets.history.is_none().then_some(&color_view));
+            if phase == 1 && !self.adaptation.live {
+                self.adaptation.encode(&self.device, &mut encoder, &targets.image);
+            }
             self.queue.submit(std::iter::once(encoder.finish()));
+            self.accustom_now()?;
             self.end_offscreen_phase()?;
             self.begin_phase(size, false);
             self.write_camera_uniform();
@@ -5461,6 +5487,9 @@ impl Renderer {
         self.stats = self.encode_scene(&mut encoder, targets);
         self.stats.draw_calls += shadow_calls;
         self.stats.draw_calls += self.encode_post(&mut encoder, targets, Some(&color_view));
+        if phases == 1 {
+            self.adaptation.encode(&self.device, &mut encoder, &targets.image);
+        }
         // Une capture doit montrer ce que le joueur voit, menus compris.
         self.stats.draw_calls += self.encode_interface(&mut encoder, &color_view);
         encoder.copy_texture_to_buffer(
@@ -5481,6 +5510,7 @@ impl Renderer {
             wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
         );
         self.queue.submit(std::iter::once(encoder.finish()));
+        self.adaptation.sent();
         self.end_offscreen_phase()?;
 
         let slice = buffer.slice(..);

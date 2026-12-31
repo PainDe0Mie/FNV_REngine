@@ -74,7 +74,7 @@ impl Section {
                 Effect(Fx::Shadows), Effect(Fx::Lamps), Effect(Fx::Ao), Effect(Fx::Air),
                 Effect(Fx::Bounce), Effect(Fx::Reflections), Rays,
             ],
-            Image => &[Tint, Effect(Fx::Exposure), Effect(Fx::Bloom)],
+            Image => &[Tint, Effect(Fx::Exposure), Eye, Effect(Fx::Bloom)],
             Distance => &[Grass, Clouds, Effect(Fx::Sky), Effect(Fx::Wind), Interiors],
             Gameplay => &[Lively, WeaponMotion, BodyMotion, HitMotion, Feet, Hardcore, Dismemberment],
         }
@@ -106,6 +106,8 @@ enum Field {
     Interiors,
     Smooth,
     Tint,
+    /// L'exposition qui suit ce qu'on regarde.
+    Eye,
     Grass,
     Rays,
     Clouds,
@@ -168,6 +170,7 @@ impl Field {
             Self::Interiors => ("sLoadInteriors", "Charger les intérieurs"),
             Self::Smooth => ("sTemporalAA", "Anticrénelage"),
             Self::Tint => ("sOriginalTint", "Teinte d'origine"),
+            Self::Eye => ("sEyeAdaptation", "Exposition auto"),
             Self::Grass => ("sGrassDetail", "Herbe"),
             Self::Rays => ("sRayTracing", "Lancer de rayons"),
             Self::Clouds => ("sVolumetricClouds", "Nuages en volume"),
@@ -440,6 +443,7 @@ impl Options {
             Some(Field::Interiors) => self.display.current.interiors = toggle(self.display.current.interiors),
             Some(Field::Smooth) => self.display.current.smooth = toggle(self.display.current.smooth),
             Some(Field::Tint) => self.display.current.tint = toggle(self.display.current.tint),
+            Some(Field::Eye) => self.display.current.adaptive = toggle(self.display.current.adaptive),
             Some(Field::Lively) => self.display.current.lively = toggle(self.display.current.lively),
             Some(Field::Feet) => self.display.current.feet = toggle(self.display.current.feet),
             Some(Field::Hardcore) => self.hardcore = self.hardcore.map(toggle),
@@ -521,6 +525,7 @@ impl Options {
             }
             Image => {
                 d.tint = defaults.tint;
+                d.adaptive = defaults.adaptive;
                 d.effects.exposure = fx.exposure;
                 d.effects.bloom = fx.bloom;
             }
@@ -1027,7 +1032,7 @@ impl Panel {
                         tiles.set(row, "user0", state.pad_name.unwrap_or("Aucune"));
                         1
                     }
-                    item @ (Field::InvertY | Field::ToggleAim | Field::Adaptive | Field::Vsync | Field::Interiors | Field::Smooth | Field::Tint | Field::Lively | Field::Feet | Field::Clouds | Field::Relief | Field::Hardcore) => {
+                    item @ (Field::InvertY | Field::ToggleAim | Field::Adaptive | Field::Vsync | Field::Interiors | Field::Smooth | Field::Tint | Field::Eye | Field::Lively | Field::Feet | Field::Clouds | Field::Relief | Field::Hardcore) => {
                         let on = match item {
                             Field::InvertY => state.controls.current.invert_y,
                             Field::Adaptive => state.controls.current.pad.adaptive,
@@ -1035,6 +1040,7 @@ impl Panel {
                             Field::Interiors => state.display.current.interiors,
                             Field::Smooth => state.display.current.smooth,
                             Field::Tint => state.display.current.tint,
+                            Field::Eye => state.display.current.adaptive,
                             Field::Lively => state.display.current.lively,
                             Field::Feet => state.display.current.feet,
                             Field::Hardcore => state.hardcore.unwrap_or(false),

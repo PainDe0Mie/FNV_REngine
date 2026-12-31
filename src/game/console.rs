@@ -112,6 +112,8 @@ pub enum Cmd {
     Regarder(f32, f32),
     /// L'étalonnage du jeu, comme dans les options d'affichage.
     Teinte(bool),
+    /// L'exposition qui suit ce qu'on regarde ; sans choix, dit où elle en est.
+    Adaptation(Option<bool>),
     /// Les animations améliorées, ou celles du jeu telles quelles.
     Aisance(bool),
     /// L'un des réglages des animations améliorées : son nom et sa valeur, de 0 à 3.
@@ -643,6 +645,12 @@ pub fn parse(line: &str) -> Result<Cmd, String> {
             [a] if a.eq_ignore_ascii_case("off") => Ok(Cmd::Teinte(false)),
             _ => Err("Utilisez teinte on ou teinte off.".into()),
         },
+        "adaptation" => match args.as_slice() {
+            [] => Ok(Cmd::Adaptation(None)),
+            [a] if a.eq_ignore_ascii_case("on") => Ok(Cmd::Adaptation(Some(true))),
+            [a] if a.eq_ignore_ascii_case("off") => Ok(Cmd::Adaptation(Some(false))),
+            _ => Err("Utilisez adaptation, adaptation on ou adaptation off.".into()),
+        },
         "herbe" => match args.as_slice() {
             [a] if matches!(a.parse::<u8>(), Ok(0..=2)) => Ok(Cmd::Herbe(a.parse().unwrap_or_default())),
             _ => Err("Utilisez herbe 0 (celle du jeu), 1 (fournie) ou 2 (dense).".into()),
@@ -765,6 +773,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("memoire", "ce qui occupe la mémoire de la carte graphique"),
     ("textures [0..3]", "taille des textures (512, 1K, 2K, 4K)"),
     ("teinte on|off", "teinte d'origine du jeu, dehors et dans les pièces"),
+    ("adaptation [on|off]", "exposition qui suit la lumière de ce qu'on regarde ; seul, dit où elle en est"),
     ("herbe 0|1|2", "celle du jeu, fournie, dense"),
     ("aisance on|off", "animations améliorées : pieds au sol, élan, regard, coups"),
     ("aisance <quoi> 0..3", "ampleur de chacune : arme, corps, coups, pieds"),
@@ -1151,6 +1160,9 @@ mod tests {
         assert_eq!(parse("herbe 2"), Ok(Cmd::Herbe(2)));
         assert!(parse("herbe 3").is_err());
         assert!(parse("teinte").is_err());
+        assert_eq!(parse("adaptation Off"), Ok(Cmd::Adaptation(Some(false))));
+        assert_eq!(parse("adaptation"), Ok(Cmd::Adaptation(None)));
+        assert!(parse("adaptation 2").is_err());
         assert_eq!(parse("lissage off"), Ok(Cmd::Lissage(false)));
         assert_eq!(parse("raytracing 3"), Ok(Cmd::LancerDeRayons(3)));
         assert!(parse("raytracing 4").is_err());

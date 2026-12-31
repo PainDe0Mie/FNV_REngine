@@ -151,6 +151,8 @@ pub struct Display {
     /// L'étalonnage du jeu, dehors comme dans les pièces : l'ambre de la Mojave et de ses maisons.
     /// Éteint par défaut, pour garder les couleurs des matières.
     pub tint: bool,
+    /// L'exposition suit ce qu'on regarde : voir `render::adaptation`. Allumée par défaut.
+    pub adaptive: bool,
     /// Les animations améliorées : voir [`crate::game::poise`]. Allumées par défaut.
     pub lively: bool,
     /// Ce qu'elles y mettent, de rien à ample : l'arme en vue subjective, l'élan des corps, les coups
@@ -179,7 +181,7 @@ pub const TEXTURE_SIZES: [&str; 4] = ["512", "1K", "2K", "4K"];
 
 impl Default for Display {
     fn default() -> Self {
-        Self { vsync: true, limit: 0, scale: Scale::default(), texture_level: 1, texture_memory: 0, models: 0, interiors: false, smooth: true, tint: false, lively: true, weapon_motion: 2, body_motion: 2, hit_motion: 2, feet: true, dismemberment: Dismemberment::default(), grass: 2, rays: 0, clouds: true, relief: true, effects: Effects::default() }
+        Self { vsync: true, limit: 0, scale: Scale::default(), texture_level: 1, texture_memory: 0, models: 0, interiors: false, smooth: true, tint: false, adaptive: true, lively: true, weapon_motion: 2, body_motion: 2, hit_motion: 2, feet: true, dismemberment: Dismemberment::default(), grass: 2, rays: 0, clouds: true, relief: true, effects: Effects::default() }
     }
 }
 
@@ -309,6 +311,11 @@ impl Settings for Display {
             Some("0") => value.tint = false,
             _ => {}
         }
+        match ini.get(Self::SECTION, "bEyeAdaptation") {
+            Some("1") => value.adaptive = true,
+            Some("0") => value.adaptive = false,
+            _ => {}
+        }
         match ini.get(Self::SECTION, "bSmartAnimations") {
             Some("1") => value.lively = true,
             Some("0") => value.lively = false,
@@ -366,6 +373,7 @@ impl Settings for Display {
             ("bLoadInteriors", u8::from(self.interiors).to_string()),
             ("bTemporalAA", u8::from(self.smooth).to_string()),
             ("bOriginalTint", u8::from(self.tint).to_string()),
+            ("bEyeAdaptation", u8::from(self.adaptive).to_string()),
             ("bSmartAnimations", u8::from(self.lively).to_string()),
             ("iWeaponMotion", self.weapon_motion.to_string()),
             ("iBodyMotion", self.body_motion.to_string()),
@@ -577,6 +585,16 @@ mod tests {
         display.tint = true;
         assert_eq!(personal(&updated("", display), Display::default()), display);
         assert!(!personal("[Display]\nbOriginalTint=0", display).tint);
+    }
+
+    #[test]
+    fn the_adaptive_exposure_can_be_switched_off_for_good() {
+        let mut display = Display::default();
+        assert!(display.adaptive);
+        assert!(personal("[Display]\nbEyeAdaptation=non", display).adaptive);
+        display.adaptive = false;
+        assert_eq!(personal(&updated("", display), Display::default()), display);
+        assert!(personal("[Display]\nbEyeAdaptation=1", display).adaptive);
     }
 
     #[test]

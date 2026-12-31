@@ -75,6 +75,7 @@ impl Display {
         self.interiors = preset == Ultra;
         self.smooth = medium;
         self.tint = preset == Original;
+        self.adaptive = medium;
         self.rays = 0;
         self.clouds = high;
         self.relief = high;
@@ -263,7 +264,7 @@ mod tests {
             assert_eq!((d.texture_side(), d.models, d.grass, e.shadows), (side, models, grass, shadows));
             assert_eq!((d.rays, d.tint, d.interiors), (0, preset == Preset::Original, preset == Preset::Ultra));
             assert_eq!((e.skin, e.normals, e.wind), (models, preset != Preset::Low, if preset == Preset::Low { 0 } else { 100 }));
-            assert_eq!([d.smooth, e.lamps, e.materials, e.sky == SkyMode::Atmosphere], [models > 0; 4]);
+            assert_eq!([d.smooth, d.adaptive, e.lamps, e.materials, e.sky == SkyMode::Atmosphere], [models > 0; 5]);
             assert_eq!([d.clouds, d.relief, e.air, e.bounce, e.reflections], [models >= 2; 5]);
             assert_eq!([e.ao, e.bloom], [if models > 0 { 100 } else { 0 }; 2]);
             assert_eq!((d.vsync, d.limit, d.texture_memory, e.exposure), (false, 58, 3072, 91));

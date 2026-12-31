@@ -255,6 +255,10 @@ se choisissent séparément sur les cartes compatibles.
   **Exposition auto** l’ajuste à ce que vous regardez, comme un œil : le désert éblouit
   un instant quand on sort d’une maison, et un recoin sombre se lit mieux. Éteinte,
   l’exposition ne dépend que de l’heure et du lieu.
+- **Animations améliorées** fait aussi vivre les visages : les yeux passent d’un point à
+  l’autre de la personne en face et se détournent parfois, les paupières suivent, une
+  émotion s’attarde entre deux phrases et creuse des plis. La commande `humeur 5` montre
+  chaque expression, de 1 (colère) à 7 (douleur) ; `humeur off` rend à chacun la sienne.
 - **Environnement** règle l’herbe, les nuages, le ciel, le vent et **Charger les intérieurs** : on voit dans les maisons par leurs vitres, et leurs portes s’ouvrent sur la pièce, où l’on entre en marchant, sans chargement. La nuit, leur lumière sort par la porte ouverte et par les fenêtres.
 
 La commande `ombres 1024` fixe la résolution des ombres du soleil pour cette

@@ -116,6 +116,8 @@ pub enum Cmd {
     Adaptation(Option<bool>),
     /// Les animations améliorées, ou celles du jeu telles quelles.
     Aisance(bool),
+    /// L'émotion que prennent les visages, et sa force.
+    Humeur(Option<(u32, f32)>),
     /// L'un des réglages des animations améliorées : son nom et sa valeur, de 0 à 3.
     Ampleur(String, u8),
     Herbe(u8),
@@ -655,6 +657,15 @@ pub fn parse(line: &str) -> Result<Cmd, String> {
             [a] if matches!(a.parse::<u8>(), Ok(0..=2)) => Ok(Cmd::Herbe(a.parse().unwrap_or_default())),
             _ => Err("Utilisez herbe 0 (celle du jeu), 1 (fournie) ou 2 (dense).".into()),
         },
+        "humeur" => match args.first().map(|a| a.parse::<u32>()) {
+            Some(Ok(emotion @ 1..=7)) => {
+                let strength = if args.len() > 1 { number(1, "la force, de 0 à 1")? } else { 1.0 };
+                Ok(Cmd::Humeur(Some((emotion, strength.clamp(0.0, 1.0)))))
+            }
+            None => Ok(Cmd::Humeur(None)),
+            Some(Err(_)) if args[0].eq_ignore_ascii_case("off") => Ok(Cmd::Humeur(None)),
+            _ => Err("humeur 1 à 7 [force] (colère, dégoût, peur, tristesse, joie, surprise, douleur), ou humeur off.".into()),
+        },
         "aisance" => match args.as_slice() {
             [a] if a.eq_ignore_ascii_case("on") => Ok(Cmd::Aisance(true)),
             [a] if a.eq_ignore_ascii_case("off") => Ok(Cmd::Aisance(false)),
@@ -776,6 +787,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("adaptation [on|off]", "exposition qui suit la lumière de ce qu'on regarde ; seul, dit où elle en est"),
     ("herbe 0|1|2", "celle du jeu, fournie, dense"),
     ("aisance on|off", "animations améliorées : pieds au sol, élan, regard, coups"),
+    ("humeur <1..7> [force]", "expression des visages : colère, dégoût, peur, tristesse, joie, surprise, douleur"),
     ("aisance <quoi> 0..3", "ampleur de chacune : arme, corps, coups, pieds"),
     ("interieurs on|off", "voir dans les maisons par leurs vitres, et y entrer sans chargement"),
     ("lissage on|off", "anticrénelage temporel"),
@@ -1164,6 +1176,9 @@ mod tests {
         assert_eq!(parse("adaptation"), Ok(Cmd::Adaptation(None)));
         assert!(parse("adaptation 2").is_err());
         assert_eq!(parse("lissage off"), Ok(Cmd::Lissage(false)));
+        assert_eq!(parse("humeur 5 0.5"), Ok(Cmd::Humeur(Some((5, 0.5)))));
+        assert_eq!(parse("humeur off"), Ok(Cmd::Humeur(None)));
+        assert!(parse("humeur 8").is_err() && parse("humeur gai").is_err());
         assert_eq!(parse("raytracing 3"), Ok(Cmd::LancerDeRayons(3)));
         assert!(parse("raytracing 4").is_err());
         assert_eq!(parse("nuages off"), Ok(Cmd::Nuages(false)));

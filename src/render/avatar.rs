@@ -525,7 +525,7 @@ impl Avatar {
             }
             match self.shown {
                 true => {
-                    renderer.cast_skin(base + number, renderer.player_skin);
+                    renderer.cast_skin(base + number, renderer.player_skin, 0.0);
                     renderer.reskin_cast(base + number, &self.skinned[number], sphere, Some(instance.model_matrix));
                 }
                 false => {

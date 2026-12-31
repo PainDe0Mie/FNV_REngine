@@ -44,6 +44,71 @@ fn skin_grain(flags: u32, uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, distance:
     return Grain(g.yz * (gain * near), clamp(-g.x * 42.0, 0.0, 1.0) * gain * near, mix(0.5, g.w, near));
 }
 
+// Un pli : une vallée étroite le long d'une courbe dont `d` est la distance signée et `g` le sens. Rend la pente,
+// puis le creux, nul à trois largeurs.
+fn furrow(d: f32, g: vec2<f32>, width: f32, amount: f32) -> vec3<f32> {
+    let t = d / width;
+    let hollow = amount * exp(-t * t);
+    return vec3<f32>(g * (1.15 * t * hollow), hollow);
+}
+
+// Les plis que l'expression creuse. `folds` range quatre forces de six bits : front levé, sourcils froncés,
+// sourire, yeux plissés (voir `motion::Life::creases`). Les courbes sont tracées dans le dépliage commun à
+// HeadHuman, HeadFemale et HeadOld, relevé sur le modèle : un centième d'UV y vaut un quart d'unité, trois
+// millimètres et demi. Sourcils à v 0,31, œil à (0,11 ; 0,395), aile du nez à (0,074 ; 0,465), commissure à
+// (0,10 ; 0,585).
+fn expression_folds(flags: u32, uv: vec2<f32>, folds: f32, distance: f32) -> vec3<f32> {
+    let near = 1.0 - smoothstep(90.0, 260.0, distance);
+    if ((flags & 384u) != 384u || folds < 1.0 || near <= 0.0 || frame.light_count.w < 2.0) { return vec3<f32>(0.0); }
+    let bits = u32(folds);
+    let force = vec4<f32>(vec4<u32>(bits, bits >> 6u, bits >> 12u, bits >> 18u) & vec4<u32>(63u)) / 63.0;
+    let side = select(-1.0, 1.0, uv.x > 0.5);
+    let q = vec2<f32>(abs(uv.x - 0.5), uv.y);
+    var sum = vec3<f32>(0.0);
+
+    // Le front : trois rides qui suivent les sourcils, jamais tout à fait droites ni entières.
+    if (force.x > 0.02 && q.y > 0.17 && q.y < 0.31) {
+        let sway = 0.0014 * sin(uv.x * 43.0) + 0.0007 * sin(uv.x * 97.0 + 1.7);
+        for (var i = 0; i < 3; i++) {
+            let line = 0.206 + 0.030 * f32(i) - 0.10 * q.x * q.x * f32(3 - i) + sway * (1.0 + 0.4 * f32(i));
+            let reach = 0.125 - 0.018 * abs(f32(i) - 1.0);
+            let along = (1.0 - smoothstep(reach - 0.05, reach + 0.02, q.x)) * (0.78 + 0.22 * sin(uv.x * 47.0 + f32(i) * 2.1));
+            sum += furrow(q.y - line, vec2<f32>(0.0, 1.0), 0.0058, 0.62 * force.x * along);
+        }
+    }
+    // Entre les sourcils : deux plis qui montent en s'écartant.
+    if (force.y > 0.02 && q.x < 0.05 && q.y > 0.25 && q.y < 0.37) {
+        // Le gauche monte un peu plus haut que le droit : deux traits égaux avaient l'air dessinés.
+        let along = smoothstep(0.276 + 0.010 * side, 0.318, q.y) * (1.0 - smoothstep(0.322, 0.350, q.y));
+        sum += furrow(q.x - (0.0170 + 0.0015 * side - 0.22 * (q.y - 0.31)), vec2<f32>(1.0, 0.22), 0.0056, 0.72 * force.y * along);
+    }
+    // De l'aile du nez à la commissure : le pli qui fait un sourire.
+    if (force.z > 0.02 && q.y > 0.44 && q.y < 0.64 && q.x < 0.18) {
+        let t = clamp((q.y - 0.462) / 0.135, 0.0, 1.0);
+        let line = 0.079 + 0.050 * t * (1.35 - 0.35 * t);
+        let along = smoothstep(0.455, 0.50, q.y) * (1.0 - smoothstep(0.530, 0.605, q.y));
+        sum += furrow(q.x - line, normalize(vec2<f32>(1.0, -0.37)), 0.0100, 0.66 * force.z * along);
+    }
+    // Le coin des yeux, en patte d'oie, et le dessous de la paupière.
+    if (force.w > 0.02 && q.x > 0.05 && q.x < 0.22 && q.y > 0.34 && q.y < 0.47) {
+        let p = q - vec2<f32>(0.146, 0.396);
+        let r = length(p);
+        let a = atan2(p.y, p.x);
+        let along = smoothstep(0.008, 0.020, r) * (1.0 - smoothstep(0.034, 0.056, r));
+        for (var i = -1; i <= 1; i++) {
+            let ray = 0.10 + 0.50 * f32(i);
+            let g = vec2<f32>(-sin(ray), cos(ray));
+            let facing = step(abs(a - ray), 0.8);
+            sum += furrow(dot(p, g), g, 0.0038, 0.60 * force.w * along * facing);
+        }
+        let e = (q - vec2<f32>(0.108, 0.396)) / vec2<f32>(0.050, 0.036);
+        let ring = length(e);
+        let under = smoothstep(0.25, 0.75, e.y / max(ring, 0.01));
+        sum += furrow((ring - 1.0) * 0.036, normalize(e / vec2<f32>(0.050, 0.036) + vec2<f32>(0.0, 1e-4)), 0.0056, 0.26 * force.w * under);
+    }
+    return vec3<f32>(sum.x * side, sum.y, min(sum.z, 1.0)) * near;
+}
+
 fn zone(uv: vec2<f32>, center: vec2<f32>, radius: vec2<f32>) -> f32 {
     let v = (uv - center) / radius;
     return exp(-dot(v, v));

@@ -289,6 +289,11 @@ impl Dialogue {
         Some((current.speaker, current.line.as_ref()?.expression()))
     }
 
+    /// Celui à qui le joueur parle, y compris pendant qu'il choisit sa réponse et que tout le monde se tait.
+    pub fn partner(&self) -> Option<u32> {
+        self.current.as_ref().filter(|c| c.menu).map(|c| c.speaker)
+    }
+
     /// La phrase qui se dit en ce moment, et par qui.
     pub fn utterance(&self) -> Option<Utterance> {
         let current = self.current.as_ref()?;

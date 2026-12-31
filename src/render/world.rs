@@ -1143,6 +1143,10 @@ pub struct Cast {
     animators: Vec<(animator::Animator, f32)>,
     /// Le regard de chacun, et le temps que l'image en cours lui donne pour bouger.
     gazes: Vec<Gaze>,
+    /// Ses yeux, que les animations améliorées font vivre.
+    sights: Vec<face::look::Sight>,
+    /// Celui à qui le joueur parle.
+    partner: Option<u32>,
     /// Ce que chacun ajoute de lui-même à ses séquences, si l'option le demande.
     pub(super) poises: Vec<Poise>,
     pub(super) lively: bool,
@@ -1266,10 +1270,10 @@ fn turn_about(axis: [f32; 3], angle: f32) -> nif::NifTransform {
 /// Le sommet de repos porte déjà sa coordonnée de texture et sa couleur, que rien ne déforme :
 /// seules la position et la normale sont réécrites par-dessus.
 pub(super) fn skin_part(source: &Part, rig: &Rig, world: &[nif::NifTransform], out: &mut Vec<ModelVertex>) {
-    skin_at(source, &source.positions, rig, world, out);
+    skin_at(source, (&source.positions, &source.normals), rig, world, out);
 }
 
-fn skin_at(source: &Part, positions: &[[f32; 3]], rig: &Rig, world: &[nif::NifTransform], out: &mut Vec<ModelVertex>) {
+fn skin_at(source: &Part, (positions, normals): (&[[f32; 3]], &[[f32; 3]]), rig: &Rig, world: &[nif::NifTransform], out: &mut Vec<ModelVertex>) {
     out.clear();
     out.extend_from_slice(&source.vertices);
     match &source.hold {
@@ -1277,7 +1281,7 @@ fn skin_at(source: &Part, positions: &[[f32; 3]], rig: &Rig, world: &[nif::NifTr
             let palette = animation::palette(skin, &rig.skeleton, world);
             animation::deform_each(
                 positions,
-                &source.normals,
+                normals,
                 skin,
                 &palette,
                 |vertex, moved, turned| {
@@ -1293,7 +1297,7 @@ fn skin_at(source: &Part, positions: &[[f32; 3]], rig: &Rig, world: &[nif::NifTr
             let bone = |rank: &usize| world.get(*rank).unwrap_or(&still);
             let palette: Vec<_> =
                 ranks.iter().zip(&skin.inverse_bind).map(|(rank, bind)| nif::NifTransform::combine(bone(rank), bind)).collect();
-            animation::deform_each(positions, &source.normals, skin, &palette, |vertex, moved, turned| {
+            animation::deform_each(positions, normals, skin, &palette, |vertex, moved, turned| {
                 if let Some(slot) = out.get_mut(vertex) {
                     slot.position = moved;
                     slot.normal = turned;
@@ -1304,7 +1308,7 @@ fn skin_at(source: &Part, positions: &[[f32; 3]], rig: &Rig, world: &[nif::NifTr
             let attachment = rig.frame(world, hold);
             for (vertex, slot) in out.iter_mut().enumerate() {
                 slot.position = attachment.apply_point(positions[vertex]);
-                if let Some(&normal) = source.normals.get(vertex) {
+                if let Some(&normal) = normals.get(vertex) {
                     slot.normal = attachment.apply_normal(normal);
                 }
             }
@@ -1330,8 +1334,10 @@ fn crushed(position: [f32; 3]) -> [[f32; 4]; 4] {
 
 impl Cast {
     /// Même en conversation, seule la référence qui parle anime ses lèvres.
-    pub fn speaking(&mut self, speaker: Option<(u32, crate::game::dialogue::Expression)>) {
+    /// `partner` est celui à qui le joueur parle, même quand il se tait.
+    pub fn speaking(&mut self, speaker: Option<(u32, crate::game::dialogue::Expression)>, partner: Option<u32>) {
         self.faces.speaker = speaker;
+        self.partner = partner;
     }
 
     /// Combien d'habitants respirent en ce moment.
@@ -1650,19 +1656,26 @@ impl Cast {
         let stage: Vec<usize> = self.crowd.on_stage().to_vec();
         // Un mort endormi garde la peau de l'image d'avant : ni déformation, ni téléversement.
         let still: Vec<bool> = stage.iter().map(|&person| self.morgue.is_still(person)).collect();
+        for &(rank, part) in self.filled.iter().flatten() {
+            if self.faces.lives(rank) && self.faces.parts.get(part).is_some_and(Option::is_some) {
+                let source = &self.parts[part];
+                self.faces.folds.entry(part)
+                    .or_insert_with(|| face::fold::Fold::new(&source.positions, &source.normals, &source.indices));
+            }
+        }
         let Cast { parts, rigs, filled, skinned, faces, auras, veiled, .. } = self;
         skinned
             .par_iter_mut()
             .zip(filled.par_iter())
             .zip(veiled.par_iter())
-            .for_each_init(Vec::new, |scratch, ((out, filled), veiled)| {
+            .for_each_init(face::fold::Bench::default, |bench, ((out, filled), veiled)| {
                 let Some((rank, part)) = *filled else { return };
                 if still[rank] {
                     return;
                 }
                 let source = &parts[part];
-                let rest = faces.positions(rank, part, &source.positions, scratch);
-                skin_at(source, rest, &rigs.list[source.rig], &poses[rank], out);
+                let (positions, normals) = faces.shape(rank, part, (&source.positions, &source.normals), bench);
+                skin_at(source, (positions, normals), &rigs.list[source.rig], &poses[rank], out);
                 if let Some(veil) = veiled.and_then(|(person, which)| auras.get(&person)?.get(which)) {
                     veil.drape(out);
                 }
@@ -1674,7 +1687,7 @@ impl Cast {
             let Some((rank, _)) = *filled else { continue };
             let matrix = stage.get(rank).map(|&person| self.statue(person).0);
             if let Some(&person) = stage.get(rank) {
-                renderer.cast_skin(self.slot_base + slot, self.complexions[person]);
+                renderer.cast_skin(self.slot_base + slot, self.complexions[person], self.faces.creases(rank));
             }
             if still[rank] {
                 continue;
@@ -1726,6 +1739,8 @@ impl Cast {
         // Sorti le temps de la boucle, qui lit tout le reste de la scène.
         let mut gazes = std::mem::take(&mut self.gazes);
         let mut poises = std::mem::take(&mut self.poises);
+        let mut sights = std::mem::take(&mut self.sights);
+        let mut lives = Vec::new();
         let poses = self
             .crowd
             .on_stage()
@@ -1740,13 +1755,24 @@ impl Cast {
                     Some(pose) => pose.clone(),
                     None => self.standing_pose(person),
                 };
+                let mut watching = None;
                 // Un mort ne suit plus personne du regard, ni quelqu'un qui est en train de s'asseoir.
                 let settled = who.sitting.is_none_or(|s| s.stage == people::SitStage::Seated) && !self.crowd.is_asleep(person);
                 if rig.human && who.presence == people::Presence::Here && settled && who.limp.is_none() {
                     // Un script d'abord ; sinon, on regarde celui à qui l'on parle.
                     let watched = self.repertoire.gazes.get(&who.reference).copied().or_else(|| who.company());
                     let aim = watched.and_then(|at| self.head_position(at)).or_else(|| poises[person].aim());
-                    let held = aim.is_some() || self.faces.speaker.is_some_and(|(id, _)| id == who.reference);
+                    let held = aim.is_some() || self.partner == Some(who.reference)
+                        || self.faces.speaker.is_some_and(|(id, _)| id == who.reference);
+                    // Il lève la tête vers qui passe, puis retourne à ce qu'il faisait.
+                    let far = super::distance2(who.position, eye).sqrt();
+                    let bored = self.lively && !held && !sights[person].curious(far, self.elapsed);
+                    if self.lively && far < face::look::SEEN {
+                        // L'os de la tête est à la nuque : les yeux de l'autre sont plus haut.
+                        let other = watched.and_then(|at| self.head_position(at)).map(|[x, y, z]| [x, y, z + face::look::EYES[2]]);
+                        let point = poises[person].aim().or(other).or((!bored).then_some(eye));
+                        watching = Some((point, held));
+                    }
                     let mut mark = aim.unwrap_or(eye);
                     if self.lively {
                         // Le sol l'a peut-être descendu, et une arme se lève depuis l'épaule, pas depuis
@@ -1759,10 +1785,36 @@ impl Cast {
                             mark[2] = point[2] + poise.sag() + anatomy.eyes_over_shoulders(&world) * who.scale;
                         }
                     }
-                    self.glance(&mut gazes[person], &mut world, person, mark, held);
+                    self.glance(&mut gazes[person], &mut world, person, mark, (held, bored));
                 }
                 self.enliven(&mut poises[person], person, &matrix, &mut world);
                 self.hang(person, &mut world);
+                let life = watching.and_then(|(point, held)| {
+                    let &head = rig.head.first()?;
+                    let turned = nif::NifTransform::combine(world.get(head)?, &rig.rest[head].inverse());
+                    // Ce qu'il regarde, dans le repère de sa tête droite, depuis ses yeux.
+                    let body = corpse::frame_of(&matrix, who.scale.abs().max(1e-3));
+                    let seen = point.map(|at: [f32; 3]| {
+                        let at = turned.inverse().apply_point(body.inverse().apply_point(at));
+                        let eyes = rig.rest[head].translation;
+                        std::array::from_fn(|k| at[k] - eyes[k] - face::look::EYES[k])
+                    });
+                    let mind = match self.faces.speaker {
+                        _ if poises[person].aim().is_some() => face::look::Mind::Aiming,
+                        Some((id, _)) if id == who.reference => face::look::Mind::Speaking,
+                        _ if held => face::look::Mind::Listening,
+                        _ if who.is_walking() => face::look::Mind::Walking,
+                        _ => face::look::Mind::Idle,
+                    };
+                    let hurt = 1.0 - self.complexions[person].health;
+                    let feels = match mind {
+                        face::look::Mind::Aiming => Some((face::motion::ANGER, 0.55)),
+                        _ if hurt > 0.6 => Some((face::motion::PAINED, 0.5 * hurt)),
+                        _ => None,
+                    };
+                    Some(face::motion::Life::new(sights[person].step(seen, mind, self.elapsed), feels))
+                });
+                lives.push(life);
                 if world.len() == rig.skeleton.bones.len() {
                     let prop = self.prop_frame(person, &world);
                     world.push(prop);
@@ -1778,7 +1830,8 @@ impl Cast {
                 world
             })
             .collect();
-        (self.gazes, self.poises) = (gazes, poises);
+        (self.gazes, self.poises, self.sights) = (gazes, poises, sights);
+        self.faces.lives = lives;
         poses
     }
 
@@ -1806,6 +1859,11 @@ impl Cast {
             animator.overlay_gestures(&mut pose, &rig.moves, &rig.skeleton, frame.as_ref());
         }
         rig.skeleton.to_world(&pose)
+    }
+
+    /// Fait prendre à tout le monde une émotion du jeu, de 1 (colère) à 7 (douleur), ou rend chacun à la sienne.
+    pub fn pose_faces(&mut self, emotion: Option<(u32, f32)>) {
+        self.faces.posed = emotion;
     }
 
     /// Fait jouer un groupe à tous les habitants, sur place, ou les rend à leur allure ; renvoie
@@ -1876,7 +1934,9 @@ impl Cast {
     /// La rotation est appliquée dans le repère du **modèle**, autour du pivot de la tête, et non
     /// dans celui de l'os : un os du squelette suit la convention Biped, dont les axes n'ont rien
     /// à voir avec le haut et le devant du personnage (cf. `Rig::attach`).
-    fn glance(&self, gaze: &mut Gaze, world: &mut [nif::NifTransform], person: usize, eye: [f32; 3], held: bool) {
+    ///
+    /// `held` : une conversation l'y tient ; `bored` : il a mieux à faire que de regarder le joueur.
+    fn glance(&self, gaze: &mut Gaze, world: &mut [nif::NifTransform], person: usize, eye: [f32; 3], (held, bored): (bool, bool)) {
         let Some(&head) = self.rig.head.first() else { return };
         let who = &self.crowd.people()[person];
 
@@ -1910,7 +1970,7 @@ impl Cast {
         // le signe.
         let turn = (-local[0]).atan2(local[1]);
         let flat = local[0].hypot(local[1]);
-        let far = flat.hypot(to[2]);
+        let far = if bored { f32::INFINITY } else { flat.hypot(to[2]) };
         let [turn, pitch] = gaze.follow(turn, to[2].atan2(flat), far, held, self.elapsed);
         if turn.abs() < 1e-3 && pitch.abs() < 1e-3 {
             return;
@@ -2220,6 +2280,8 @@ impl Cast {
             wardrobe: people.wardrobe,
             animators,
             gazes: vec![Gaze::default(); crowd.people().len()],
+            sights: crowd.people().iter().map(|who| face::look::Sight::new(who.reference)).collect(),
+            partner: None,
             poises: vec![Poise::default(); crowd.people().len()],
             lively: false,
             tuning: Default::default(),
@@ -2257,6 +2319,7 @@ impl Cast {
             let known = self.origins.iter().find(|&&(m, sub, _)| (m, sub) == (model, shape.sub));
             let Some(&(_, _, part)) = known else { continue };
             self.faces.parts[part] = shape.morphs;
+            self.faces.folds.remove(&part);
             let part = &mut self.parts[part];
             part.positions = shape.positions;
             part.normals = shape.normals;

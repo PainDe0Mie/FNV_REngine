@@ -1570,10 +1570,13 @@ fn shade_model(in: VertexOutput) -> SceneOutput {
             n = normalize(mix(geometric, surface.xyz, 0.55 * relief));
         } else if (has_normal && !is_ground) {
             let texel = textureSampleGrad(t_normal, s_normal, hollow.uv, ddx, ddy);
-            let pores = vec4<f32>(-0.5 * grain.slope, 0.0, 0.0);
+            let folds = expression_folds(in.flags, in.uv, in.emissive, distance(frame.camera_pos.xyz, in.world_position));
+            let pores = vec4<f32>(-0.5 * (grain.slope + folds.xy), 0.0, 0.0);
             let away = distance(frame.camera_pos.xyz, in.world_position);
             let worn = cloth_grain(in.flags, in.uv, ddx, ddy, away, units, texel.a);
             strands = hair_strands(in.flags, in.uv, ddx, ddy, away, units);
+            // Au fond d'un pli, la lumière revient plus rare et plus rouge.
+            base = vec4<f32>(base.rgb * (vec3<f32>(1.0) - folds.z * vec3<f32>(0.18, 0.28, 0.30)), base.a);
             base = vec4<f32>(base.rgb * worn.shade * (1.0 + 0.7 * strands.z), base.a);
             let threads = vec4<f32>(-0.5 * (0.8 * worn.slope + 0.7 * strands.xy), 0.0, 0.0);
             let surface = mapped_surface(geometric, px, py, ddx, ddy, texel + pores + threads);

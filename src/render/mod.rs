@@ -3498,11 +3498,15 @@ impl Renderer {
         }
     }
 
-    pub(super) fn cast_skin(&mut self, slot: usize, state: skin::Complexion) {
+    pub(super) fn cast_skin(&mut self, slot: usize, state: skin::Complexion, creases: f32) {
         if let Some(&group) = self.cast.get(slot) {
             let group = &mut self.groups[group as usize];
             if group.active != 0 {
                 state.apply(&mut group.instances[0]);
+                // Une peau n'émet rien : ce nombre y dit combien le visage se plisse.
+                if group.instances[0].flags & (skin::SKIN | skin::FACE) == skin::SKIN | skin::FACE {
+                    group.instances[0].emissive = creases;
+                }
             }
         }
     }

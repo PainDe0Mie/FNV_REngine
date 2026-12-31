@@ -203,7 +203,7 @@ impl Bust {
         };
         if !self.stale {
             for number in 0..self.pieces.len().min(SLOTS) {
-                renderer.cast_skin(base + number, renderer.player_skin);
+                renderer.cast_skin(base + number, renderer.player_skin, 0.0);
             }
             return;
         }

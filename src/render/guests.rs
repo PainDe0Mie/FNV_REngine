@@ -73,6 +73,7 @@ impl Cast {
         self.animators.push((animator::Animator::new(&rig.moves, build, who.phase), who.yaw));
         self.complexions.push(crate::render::skin::Complexion::healthy());
         self.gazes.push(Gaze::default());
+        self.sights.push(face::look::Sight::new(reference.form_id));
         self.poises.push(Poise::default());
         self.crowd.welcome(who);
         self.dirty = true;

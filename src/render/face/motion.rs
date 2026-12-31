@@ -1,6 +1,7 @@
 //! Chaque tête a sa forme au repos. Deux habitants qui la partagent peuvent
 //! cligner des yeux à des instants différents, y compris dans la même image.
 
+use super::look::{self, Look};
 use super::{Key, model_key, sibling};
 use crate::formats::tri::{self, Morph};
 use crate::formats::{lip, nif::NifTransform};
@@ -15,6 +16,22 @@ pub(crate) type Shapes = Arc<[Target]>;
 
 // L'ordre vient de TRDT, zéro désigne un visage neutre.
 const EMOTIONS: [&str; 7] = ["Anger", "Disgust", "Fear", "Sad", "Happy", "Surprise", "Pained"];
+pub(crate) const ANGER: usize = 0;
+const DISGUST: usize = 1;
+const FEAR: usize = 2;
+const SAD: usize = 3;
+const HAPPY: usize = 4;
+const SURPRISE: usize = 5;
+pub(crate) const PAINED: usize = 6;
+
+// Les voies de `lip::NAMES` que le visage prend de lui-même.
+const LIDS: [usize; 2] = [16, 17];
+const BROWS_DOWN: [usize; 4] = [18, 19, 20, 21];
+const BROWS_UP: [usize; 2] = [22, 23];
+const LOOK_DOWN: usize = 24;
+const LOOK_LEFT: usize = 25;
+const LOOK_RIGHT: usize = 26;
+const LOOK_UP: usize = 27;
 
 enum Driver {
     Voice(usize),
@@ -26,6 +43,8 @@ enum Driver {
 pub(crate) struct Target {
     driver: Driver,
     deltas: Arc<[(u32, Point)]>,
+    /// Où est l'œil que ce morphe tourne, en unités à droite du nez ; zéro pour le reste.
+    side: f32,
 }
 
 impl Target {
@@ -48,7 +67,7 @@ impl Target {
                 *delta = frame.apply_point(*delta);
             }
         }
-        Some(Self { driver, deltas })
+        Some(Self { driver, deltas, side: 0.0 })
     }
 
     /// Un .tri est clairsemé. Un parent absent apporte zéro, et le
@@ -72,11 +91,22 @@ impl Target {
         self.deltas = deltas.into();
     }
 
-    fn weight(&self, pose: &Expression) -> f32 {
-        match self.driver {
+    fn weight(&self, pose: &Expression, life: Option<&Life>) -> f32 {
+        let told = match self.driver {
             Driver::Voice(i) => pose.voice.as_ref().map_or(0., |w| w[i]),
             Driver::Emotion(id) if id == pose.emotion => pose.strength,
             _ => 0.,
+        };
+        let Some(life) = life else { return told };
+        match self.driver {
+            // Le sourire du jeu relève la commissure d'un quart d'unité, quatre millimètres : à peine de quoi le voir.
+            Driver::Emotion(id) if id as usize == HAPPY + 1 => 1.25 * life.moods[HAPPY],
+            Driver::Emotion(id) => life.moods[id as usize - 1],
+            Driver::Voice(LOOK_LEFT) => (-look::turn_of(&life.look, self.side) / look::SIDE).clamp(0., 1.1),
+            Driver::Voice(LOOK_RIGHT) => (look::turn_of(&life.look, self.side) / look::SIDE).clamp(0., 1.1),
+            // Une paupière déjà baissée par le regard a moins de chemin à faire pour se fermer.
+            Driver::Voice(i) if LIDS.contains(&i) => told.max(life.face[i]) * (1. - 0.8 * life.face[LOOK_DOWN]),
+            Driver::Voice(i) => (told + life.face[i]).min(1.2),
         }
     }
 }
@@ -107,6 +137,7 @@ impl Library {
         sub: usize,
         (count, parents): (usize, &[[u32; 2]]),
         frame: Option<NifTransform>,
+        side: f32,
         fit: impl FnOnce(&mut [Point]),
     ) {
         let Some(file) = self.files.get(key.path) else { return };
@@ -119,6 +150,7 @@ impl Library {
         let mut shapes: Vec<_> = morphs.into_iter().filter_map(|m| Target::new(m, frame)).collect();
         for target in &mut shapes {
             target.extend(count, parents);
+            target.side = side;
         }
         if !shapes.is_empty() {
             let _ = slot.set((sub, shapes.into()));
@@ -139,10 +171,94 @@ fn blink(time: f64, phase: f32) -> f32 {
     (age / 0.06).min((0.20 - age) / 0.11).clamp(0., 1.)
 }
 
+/// Ce qu'un visage montre de lui-même, en plus de ce que dit la voix. Absent : il est trop loin pour que cela se
+/// voie, ou l'option est éteinte.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Life {
+    pub(crate) look: Look,
+    /// Ce qu'il ressent sans qu'une réplique le dise : il se bat, il est blessé.
+    pub(crate) feels: Option<(usize, f32)>,
+    face: lip::Weights,
+    moods: [f32; EMOTIONS.len()],
+}
+
+/// L'humeur de quelqu'un. Le jeu donne une émotion à chaque phrase et rend le masque neutre dès qu'elle se tait :
+/// un sourire tombait net entre deux répliques.
+#[derive(Debug, Clone, Copy, Default)]
+struct Mood {
+    /// Ce qui en reste une fois la phrase finie, et qui s'use lentement.
+    kept: [f32; EMOTIONS.len()],
+    shown: [f32; EMOTIONS.len()],
+}
+
+impl Mood {
+    /// La part d'une émotion qui survit à sa phrase, et en combien de secondes elle s'efface.
+    const KEPT: f32 = 0.42;
+    const FADING: f32 = 9.0;
+
+    fn follow(&mut self, told: &Expression, feels: Option<(usize, f32)>, dt: f32) -> [f32; EMOTIONS.len()] {
+        for i in 0..EMOTIONS.len() {
+            let said = if told.emotion as usize == i + 1 { told.strength } else { 0.0 };
+            let felt = feels.filter(|&(which, _)| which == i).map_or(0.0, |(_, how)| how);
+            // Une émotion chasse l'autre.
+            let fading = if told.emotion != 0 && told.emotion as usize != i + 1 { 1.2 } else { Self::FADING };
+            self.kept[i] = (self.kept[i] * (-dt / fading).exp()).max(said * Self::KEPT);
+            let goal = said.max(felt).max(self.kept[i]);
+            let pace = if goal > self.shown[i] { 0.16 } else { 0.65 };
+            self.shown[i] += (goal - self.shown[i]) * (1.0 - (-dt / pace).exp());
+        }
+        self.shown.map(|v| if v < 0.004 { 0.0 } else { v })
+    }
+}
+
+impl Life {
+    pub(crate) fn new(look: Look, feels: Option<(usize, f32)>) -> Self {
+        Life { look, feels, ..Default::default() }
+    }
+
+    /// Paupières et sourcils, d'après le regard. Les morphes `SquintLeft` et `SquintRight` ne servent à rien : celui
+    /// des femmes pousse la nuque d'une unité, celui des hommes ferme les yeux du King à moitié.
+    fn settle(&mut self, blink: f32) {
+        let up = self.look.at[1] / look::UP;
+        let down = -self.look.at[1] / look::DOWN;
+        self.face = [0.0; lip::NAMES.len()];
+        self.face[LOOK_UP] = up.clamp(0.0, 1.0);
+        self.face[LOOK_DOWN] = down.clamp(0.0, 1.0);
+        for i in LIDS {
+            self.face[i] = blink.max(self.look.blink);
+        }
+        for i in BROWS_UP {
+            self.face[i] = 0.30 * up.clamp(0.0, 1.0);
+        }
+    }
+
+    /// Les plis de la peau : front plissé, sourcils froncés, joues qui remontent, coin des yeux. Rangés sur six
+    /// bits chacun dans un nombre que le shader relit sans perte.
+    fn creases(&self, told: &Expression) -> f32 {
+        let voice = |i: usize| told.voice.as_ref().map_or(0.0, |w| w[i]) + self.face[i];
+        let m = &self.moods;
+        let down = BROWS_DOWN.iter().map(|&i| voice(i)).sum::<f32>() * 0.25;
+        let up = BROWS_UP.iter().map(|&i| voice(i)).sum::<f32>() * 0.5;
+        let blink = 0.5 * (voice(LIDS[0]) + voice(LIDS[1])).min(2.0);
+        let raise = (0.75 * up).max(m[SURPRISE]).max(0.7 * m[FEAR]).max(0.35 * m[SAD]);
+        let frown = m[ANGER].max(down).max(0.8 * m[PAINED]).max(0.5 * m[DISGUST]).max(0.45 * m[SAD]);
+        let smile = m[HAPPY].max(0.7 * m[DISGUST]).max(0.5 * m[PAINED]);
+        let squint = (0.9 * m[HAPPY]).max(0.7 * m[PAINED]).max(0.45 * blink);
+        [raise, frown, smile, squint].iter().rev().fold(0u32, |all, v| (all << 6) | (v.clamp(0.0, 1.0) * 63.0).round() as u32) as f32
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Stage {
     pub(crate) parts: Vec<Option<Shapes>>,
     pub(crate) speaker: Option<(u32, Expression)>,
+    /// Ce que chacun ajoute de lui-même, au rang de la scène. Vide quand l'option est éteinte.
+    pub(crate) lives: Vec<Option<Life>>,
+    /// De quoi éclairer un visage déformé, par morceau. Prêt la première fois qu'on le voit de près.
+    pub(crate) folds: HashMap<usize, super::fold::Fold>,
+    moods: HashMap<u32, Mood>,
+    /// L'émotion que la console fait prendre à tout le monde, pour la regarder de près.
+    pub(crate) posed: Option<(u32, f32)>,
     time: f64,
     weights: Vec<Expression>,
 }
@@ -177,9 +293,62 @@ impl Stage {
                         pose.voice = Some(eyelids(weight));
                     }
                 }
+                if let Some((emotion, strength)) = self.posed {
+                    (pose.emotion, pose.strength) = (emotion, strength);
+                }
+                if let Some(life) = self.lives.get_mut(self.weights.len()).and_then(Option::as_mut) {
+                    life.moods = self.moods.entry(who.reference).or_default().follow(&pose, life.feels, dt.max(0.));
+                    let shut = pose.voice.as_ref().map_or(0., |w| w[LIDS[0]]);
+                    life.settle(shut);
+                }
+            }
+            if (who.presence != Presence::Here || who.limp.is_some() || crowd.is_asleep(i))
+                && let Some(life) = self.lives.get_mut(self.weights.len())
+            {
+                *life = None;
             }
             self.weights.push(pose);
         }
+    }
+
+    /// Les plis que ce visage doit creuser, pour le shader de la peau.
+    pub(crate) fn creases(&self, rank: usize) -> f32 {
+        match (self.lives.get(rank), self.weights.get(rank)) {
+            (Some(Some(life)), Some(pose)) => life.creases(pose),
+            _ => 0.0,
+        }
+    }
+
+    /// Est-ce un œil ? Ses normales suivent celles de son globe, pas celles de sa surface.
+    pub(crate) fn gaze_of(&self, rank: usize, part: usize) -> Option<[f32; 2]> {
+        let life = self.lives.get(rank)?.as_ref()?;
+        let side = self.parts[part].as_ref()?.first().map(|shape| shape.side).filter(|&side| side != 0.0)?;
+        Some([look::turn_of(&life.look, side), life.look.at[1]])
+    }
+
+    /// Ce visage est-il animé de lui-même, donc vu d'assez près pour que sa lumière compte ?
+    pub(crate) fn lives(&self, rank: usize) -> bool {
+        matches!(self.lives.get(rank), Some(Some(_)))
+    }
+
+    /// La forme et les normales d'un morceau, visage déplacé.
+    pub(crate) fn shape<'a>(
+        &self, rank: usize, part: usize, (rest, normals): (&'a [Point], &'a [Point]), bench: &'a mut super::fold::Bench,
+    ) -> (&'a [Point], &'a [Point]) {
+        bench.moved.clear();
+        self.positions(rank, part, rest, &mut bench.moved);
+        if bench.moved.is_empty() {
+            return (rest, normals);
+        }
+        if self.lives(rank) {
+            match (self.gaze_of(rank, part), self.folds.get(&part)) {
+                (Some(turn), _) => bench.roll(normals, turn),
+                (None, Some(fold)) => fold.turn(rest, normals, bench),
+                _ => return (&bench.moved, normals),
+            }
+            return (&bench.moved, bench.turned(normals));
+        }
+        (&bench.moved, normals)
     }
 
     /// Renvoyer directement le repos tant que rien ne bouge. Au premier
@@ -193,12 +362,13 @@ impl Stage {
     ) -> &'a [Point] {
         let Some(shapes) = &self.parts[part] else { return rest };
         let pose = &self.weights[rank];
-        if pose.voice.is_none() && (pose.emotion == 0 || pose.strength == 0.) {
+        let life = self.lives.get(rank).and_then(Option::as_ref);
+        if life.is_none() && pose.voice.is_none() && (pose.emotion == 0 || pose.strength == 0.) {
             return rest;
         }
         scratch.clear();
         for shape in shapes.iter() {
-            let weight = shape.weight(pose);
+            let weight = shape.weight(pose, life);
             if weight == 0. {
                 continue;
             }
@@ -223,7 +393,7 @@ mod tests {
 
     #[test]
     fn new_vertices_follow_sparse_morphs_without_moving_at_rest() {
-        let mut shape = Target { driver: Driver::Voice(16), deltas: Arc::from([(0, [0., 0., -2.])]) };
+        let mut shape = Target { driver: Driver::Voice(16), deltas: Arc::from([(0, [0., 0., -2.])]), side: 0. };
         shape.extend(2, &[[0, 1], [1, 2]]);
         let mut stage = Stage::default();
         stage.parts.push(Some(Arc::from([shape])));
@@ -260,6 +430,7 @@ mod tests {
         stage.parts.push(Some(Arc::from([Target {
             driver: Driver::Voice(16),
             deltas: Arc::from([(0, [0., 0., -1.])]),
+            side: 0.0,
         }])));
         let mut people = Vec::new();
         for i in 0..3 {
@@ -333,6 +504,59 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_smile_outlives_its_line_then_fades_and_anger_chases_it() {
+        let told = |emotion, strength| Expression { voice: None, emotion, strength };
+        let run = |mood: &mut Mood, pose: &Expression, seconds: f32| {
+            (0..(seconds * 60.) as usize).fold([0.; 7], |_, _| mood.follow(pose, None, 1. / 60.))
+        };
+        let mut mood = Mood::default();
+        assert_eq!(mood.follow(&told(5, 1.), None, 0.), [0.; 7], "rien ne saute sur une image sans durée");
+        assert!(run(&mut mood, &told(5, 1.), 1.)[HAPPY] > 0.95);
+        let after = run(&mut mood, &told(0, 0.), 2.)[HAPPY];
+        assert!((0.25..0.6).contains(&after), "il en reste un peu entre deux phrases : {after}");
+        let mut angry = mood;
+        let faces = run(&mut angry, &told(1, 1.), 3.);
+        assert!(faces[ANGER] > 0.95 && faces[HAPPY] < 0.12, "{faces:?}");
+        assert_eq!(run(&mut mood, &told(0, 0.), 60.), [0.; 7], "et le visage redevient neutre");
+    }
+
+    #[test]
+    fn creases_travel_whole_in_one_number() {
+        let mut life = Life::new(Look::default(), None);
+        assert_eq!(life.creases(&Expression::default()), 0.0);
+        life.moods = [1.0, 0., 0., 0., 0.5, 0., 0.];
+        life.settle(1.0);
+        let packed = life.creases(&Expression::default());
+        assert_eq!(packed as u32 as f32, packed);
+        let read = |shift: u32| (packed as u32 >> shift) & 63;
+        assert_eq!([read(0), read(6), read(12), read(18)], [0, 63, 32, 28]);
+        life.moods = [1.0; 7];
+        assert!(life.creases(&Expression::default()) < 16_777_216.0, "au-delà, un nombre à virgule arrondit");
+    }
+
+    #[test]
+    fn a_living_face_moves_its_eyes_apart_and_a_distant_one_does_not() {
+        let shape = |channel, side| Target { driver: Driver::Voice(channel), deltas: Arc::from([(0, [1., 0., 0.])]), side };
+        let mut stage = Stage::default();
+        stage.parts = vec![Some(Arc::from([shape(LOOK_RIGHT, -2.1)])), Some(Arc::from([shape(LOOK_RIGHT, 2.1)]))];
+        let mut who = Person::new([0.; 3], 0., 1., 0, 0);
+        who.phase = 0.;
+        let mut crowd = Crowd::new(vec![who]);
+        crowd.restage([0.; 3]);
+        stage.lives = vec![Some(Life::new(Look { at: [0.2, 0.], far: 50., blink: 0. }, None))];
+        stage.advance(0.01, &crowd);
+        let rest = [[0.; 3]];
+        let mut work = Vec::new();
+        let left = stage.positions(0, 0, &rest, &mut work)[0][0];
+        let right = stage.positions(0, 1, &rest, &mut work)[0][0];
+        assert!(left > right && right > 0.3, "les deux yeux convergent : {left} {right}");
+        stage.lives = vec![None];
+        stage.advance(0.01, &crowd);
+        assert_eq!(stage.positions(0, 0, &rest, &mut work), rest);
+        assert_eq!(stage.creases(0), 0.0);
     }
 
     #[test]

@@ -806,7 +806,10 @@ impl Scene {
             cell => self.interiors.get_mut(&cell).and_then(|mounted| mounted.cast.as_mut()),
         };
         if let Some(cast) = cast {
-            cast.speaking(dialogue.and_then(game::dialogue::Dialogue::expression));
+            cast.speaking(
+                dialogue.and_then(game::dialogue::Dialogue::expression),
+                dialogue.and_then(game::dialogue::Dialogue::partner),
+            );
             cast.sync(
                 renderer,
                 |reference| machine.is_present(reference) && machine.is_at(reference, place) && !machine.is_veiled(reference),
@@ -2984,6 +2987,14 @@ impl App {
                     renderer.set_display(*display);
                 }
                 self.console.print(format!("Herbe : niveau {level}."));
+            }
+            Cmd::Humeur(emotion) => {
+                let done = self.scene.cast_here().map(|cast| cast.pose_faces(emotion)).is_some();
+                self.console.print(match (done, emotion) {
+                    (false, _) => "Personne ici.",
+                    (_, Some(_)) => "Les visages prennent cette expression.",
+                    (_, None) => "Chacun retrouve la sienne.",
+                });
             }
             Cmd::Aisance(enabled) => {
                 let display = &mut self.menu.options.display.current;

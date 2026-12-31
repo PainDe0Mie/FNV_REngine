@@ -45,6 +45,8 @@ use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, OnceLock};
 
+pub(super) mod fold;
+pub(super) mod look;
 pub(super) mod motion;
 
 // Chaque lot prend la qualité de sa scène AVANT sa répartition entre les
@@ -513,7 +515,11 @@ fn wear(
             _ => Vec::new(),
         };
         if piece != Piece::Hair {
-            tints.motion.prepare(vfs, key, index, (count, &parents), frame, |vertices| {
+            let side = match piece {
+                Piece::Eye => frame.map_or([0.0; 3], |f| f.apply_point(middle(&sub.positions)))[0],
+                _ => 0.0,
+            };
+            tints.motion.prepare(vfs, key, index, (count, &parents), frame, side, |vertices| {
                 if let Some((face, bytes)) = &egm {
                     apply_egm(bytes, face, vertices);
                 }
@@ -584,6 +590,14 @@ fn upright(vfs: &VirtualFileSystem, model: &mut NifModel) -> Option<nif::NifTran
     Some(match model.root.take() {
         Some(root) => nif::NifTransform::combine(frame, &root),
         None => *frame,
+    })
+}
+
+/// Le milieu de la boîte d'un maillage.
+fn middle(positions: &[[f32; 3]]) -> [f32; 3] {
+    std::array::from_fn(|k| {
+        let (low, high) = positions.iter().fold((f32::MAX, f32::MIN), |(l, h), p| (l.min(p[k]), h.max(p[k])));
+        if low <= high { 0.5 * (low + high) } else { 0.0 }
     })
 }
 

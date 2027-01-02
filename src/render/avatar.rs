@@ -14,7 +14,7 @@ use std::sync::Arc;
 use super::shaders::{self, ModelVertex};
 use super::viewmodel::ReloadClips;
 use super::world::{self, arsenal, Part, Rig, HEAD_BONE};
-use super::{bust, face, CastPart, Renderer};
+use super::{bust, cloth, face, CastPart, Renderer};
 use crate::brawl::Lunge;
 use crate::formats::esm::{Actor, EsmContents};
 use crate::formats::nif;
@@ -80,6 +80,8 @@ pub struct Avatar {
     /// depuis la dernière pose montrée.
     gaze: [f32; 2],
     elapsed: f32,
+    /// Son manteau et ses cheveux.
+    drapery: cloth::Drapery,
 }
 
 impl Avatar {
@@ -113,6 +115,7 @@ impl Avatar {
             poise: Poise::default(),
             gaze: [0.0; 2],
             elapsed: 0.0,
+            drapery: cloth::Drapery::default(),
             muzzle: None,
         }
     }
@@ -210,6 +213,7 @@ impl Avatar {
         println!("[Joueur] Corps assemblé : {} pièce(s) de {} modèle(s).", parts.len(), dressed.models.len());
         self.skinned = vec![Vec::new(); parts.len()];
         self.parts = parts;
+        self.drapery.clear();
         self.owner = Some(owner);
         // Les emplacements doivent recevoir les nouvelles pièces.
         self.shown = false;
@@ -509,6 +513,19 @@ impl Avatar {
             .filter(|_| holding)
             .and_then(|tip| Some(world.get(rig.skeleton.find(arsenal::WEAPON_BONE)?)?.apply_point(tip)))
             .map(|point| world::transform_point(&placed, point));
+        if renderer.lively {
+            let alive = self.doll.is_none() && self.fall <= 0.0 && self.afloat <= 0.0;
+            let body = cloth::Body {
+                frame: world::corpse::frame_of(&placed, 1.0),
+                wind: renderer.breeze_at(feet),
+                free: if alive { cloth::upright(rig, &world) } else { 0.0 },
+            };
+            let jobs: Vec<cloth::Job> = self.parts[..first_weapon_part].iter().enumerate()
+                .map(|(number, part)| cloth::Job { who: 0, number, part, rig, world: &world, body: &body }).collect();
+            self.drapery.step(&jobs, elapsed);
+        } else {
+            self.drapery.clear();
+        }
         for (number, part) in self.parts.iter().enumerate() {
             // Une arme lourde n'a pas de place où pendre : rangée, elle n'est pas montrée.
             if number >= first_weapon_part && !borne {
@@ -516,6 +533,7 @@ impl Avatar {
                 self.skinned[number].extend(part.vertices.iter().map(|v| ModelVertex { position: [0.0; 3], ..*v }));
             } else {
                 world::skin_part(part, rig, &world, &mut self.skinned[number]);
+                self.drapery.drape(0, number, part, rig, &world, &mut self.skinned[number]);
             }
             let mut instance = shaders::create_instance_raw(feet, [0.0, 0.0, turn], 1.0, part.alpha_threshold, part.flags);
             renderer.player_skin.apply(&mut instance);

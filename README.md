@@ -259,6 +259,9 @@ se choisissent séparément sur les cartes compatibles.
   l’autre de la personne en face et se détournent parfois, les paupières suivent, une
   émotion s’attarde entre deux phrases et creuse des plis. La commande `humeur 5` montre
   chaque expression, de 1 (colère) à 7 (douleur) ; `humeur off` rend à chacun la sienne.
+- La même option donne du poids aux manteaux, aux robes et aux jupes : ils traînent,
+  dépassent à l’arrêt, s’écartent devant les jambes et prennent le vent. Les cheveux longs
+  suivent la tête avec un peu de retard.
 - **Environnement** règle l’herbe, les nuages, le ciel, le vent et **Charger les intérieurs** : on voit dans les maisons par leurs vitres, et leurs portes s’ouvrent sur la pièce, où l’on entre en marchant, sans chargement. La nuit, leur lumière sort par la porte ouverte et par les fenêtres.
 
 La commande `ombres 1024` fixe la résolution des ombres du soleil pour cette

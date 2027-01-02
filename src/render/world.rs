@@ -851,7 +851,7 @@ impl Rig {
     }
 
     /// Le repère où poser une pièce tenue en bloc, la pose du squelette étant résolue dans `world`.
-    fn frame(&self, world: &[nif::NifTransform], hold: &Hold) -> nif::NifTransform {
+    pub(super) fn frame(&self, world: &[nif::NifTransform], hold: &Hold) -> nif::NifTransform {
         match *hold {
             Hold::Rigid(bone) => world[bone],
             Hold::Bone(bone) => self.attachment(world, bone),
@@ -1091,6 +1091,8 @@ pub struct Cast {
     /// et rang dans `parts`.
     origins: Vec<(usize, usize, usize)>,
     faces: face::motion::Stage,
+    /// Manteaux, robes et cheveux, que les animations améliorées laissent flotter.
+    pub(super) drapery: super::cloth::Drapery,
     /// Les morceaux déjà retaillés pour un corps entamé, et ce qui vient d'être arraché.
     slices: HashMap<maim::Slice, Option<usize>>,
     tears: Vec<maim::Tear>,
@@ -1663,7 +1665,9 @@ impl Cast {
                     .or_insert_with(|| face::fold::Fold::new(&source.positions, &source.normals, &source.indices));
             }
         }
-        let Cast { parts, rigs, filled, skinned, faces, auras, veiled, .. } = self;
+        self.flutter(renderer, eye, &poses, &still, dt);
+        let references: Vec<u32> = stage.iter().map(|&person| self.crowd.people()[person].reference).collect();
+        let Cast { parts, rigs, filled, skinned, faces, auras, veiled, drapery, .. } = self;
         skinned
             .par_iter_mut()
             .zip(filled.par_iter())
@@ -1675,7 +1679,9 @@ impl Cast {
                 }
                 let source = &parts[part];
                 let (positions, normals) = faces.shape(rank, part, (&source.positions, &source.normals), bench);
-                skin_at(source, (positions, normals), &rigs.list[source.rig], &poses[rank], out);
+                let rig = &rigs.list[source.rig];
+                skin_at(source, (positions, normals), rig, &poses[rank], out);
+                drapery.drape(references[rank], part, source, rig, &poses[rank], out);
                 if let Some(veil) = veiled.and_then(|(person, which)| auras.get(&person)?.get(which)) {
                     veil.drape(out);
                 }
@@ -2064,9 +2070,10 @@ impl Cast {
             let who = self.crowd.people()[person].clone();
             let placed = self.statue(person).0;
             for part in pieces {
-                let Cast { parts: catalogue, rigs, skinned, .. } = self;
+                let Cast { parts: catalogue, rigs, skinned, drapery, .. } = self;
                 let source = &catalogue[part];
                 skin_part(source, &rigs.list[source.rig], &poses[rank], &mut skinned[slot]);
+                drapery.drape(who.reference, part, source, &rigs.list[source.rig], &poses[rank], &mut skinned[slot]);
 
                 let mut instance = shaders::create_instance_raw(
                     who.position,
@@ -2298,6 +2305,7 @@ impl Cast {
             heads: Vec::new(),
             facings: Vec::new(),
             arsenal: HashMap::new(),
+            drapery: Default::default(),
             drawn: HashMap::new(),
             repertoire: Default::default(),
             muzzles: Vec::new(),
@@ -2320,6 +2328,7 @@ impl Cast {
             let Some(&(_, _, part)) = known else { continue };
             self.faces.parts[part] = shape.morphs;
             self.faces.folds.remove(&part);
+            self.drapery.forget(part);
             let part = &mut self.parts[part];
             part.positions = shape.positions;
             part.normals = shape.normals;

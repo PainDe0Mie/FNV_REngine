@@ -1,6 +1,7 @@
 //! Le renderer wgpu : initialisation GPU, pipelines, culling et boucle de dessin.
 
 pub mod camera;
+mod cloth;
 mod coarse;
 pub mod effects;
 mod adaptation;
@@ -2809,6 +2810,11 @@ impl Renderer {
         let outdoors = self.outlook.as_ref().filter(|outlook| outlook.place == 0);
         let phase = outdoors.map_or(atmosphere.moon_phase, |o| o.atmosphere.moon_phase);
         self.sky_textures.set_phase(&self.device, phase);
+    }
+
+    /// La vitesse de l'air autour de ce point : voir [`cloth::breeze`].
+    fn breeze_at(&self, at: [f32; 3]) -> [f32; 3] {
+        cloth::breeze(view_wind(&self.atmosphere, self.wind_scale, self.elapsed), at)
     }
 
     /// Exagère ou coupe le vent que la météo commande. `1` la laisse dire.

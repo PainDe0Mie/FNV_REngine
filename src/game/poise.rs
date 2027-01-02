@@ -95,6 +95,11 @@ pub struct Anatomy {
 }
 
 impl Anatomy {
+    /// Cuisse, mollet et pied, à gauche puis à droite.
+    pub fn leg_bones(&self) -> [[usize; 3]; 2] {
+        std::array::from_fn(|side| [&self.legs[side].upper, &self.legs[side].lower, &self.legs[side].end].map(|branch| branch[0]))
+    }
+
     /// `None` pour un corps qui ne se tient pas debout sur deux jambes. `standing` est sa pose de repos,
     /// composée.
     pub fn new(skeleton: &Skeleton, standing: &[NifTransform]) -> Option<Anatomy> {

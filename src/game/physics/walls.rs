@@ -79,7 +79,7 @@ impl Walls {
     /// Relève les triangles, si ceux qu'on a ne couvrent plus ce que l'objet atteindra d'ici `travel`,
     /// ou si le décor a changé autour de lui. Une porte qui tourne à l'autre bout du monde ne coûte
     /// que la comparaison des voisins, pas la relecture de leurs triangles.
-    pub(super) fn gather(&mut self, solid: &CollisionWorld, at: [f32; 3], radius: f32, travel: f32) {
+    pub(super) fn gather(&mut self, solid: &CollisionWorld, sill: Option<Pane>, at: [f32; 3], radius: f32, travel: f32) {
         let needed = radius + travel + CONTACT_RADIUS;
         let revision = solid.revision();
         if let Some((from, reach)) = self.around
@@ -93,7 +93,7 @@ impl Walls {
         let mut found = Vec::new();
         solid.triangles_near(at, reach, &mut found);
         self.facets.clear();
-        self.facets.extend(found.into_iter().filter_map(Facet::new));
+        self.facets.extend(found.into_iter().chain(sill.into_iter().flatten()).filter_map(Facet::new));
         self.around = Some((at, reach));
         (self.revision, self.outline) = (revision, solid.outline_near(at, reach));
     }

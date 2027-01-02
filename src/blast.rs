@@ -11,6 +11,7 @@ use crate::formats::esm::Standing;
 use crate::game::physics::Stuff;
 use crate::hostiles::raise;
 use crate::render::effects::Effect;
+use crate::render::windows::Seam;
 use crate::{App, Mode};
 
 type V3 = [f32; 3];
@@ -50,6 +51,8 @@ pub(crate) struct Live {
     /// Celui que la roquette frappe de plein fouet.
     struck: u32,
     puff: f32,
+    /// La fin de sa course, de l'autre côté d'une porte ouverte.
+    then: Option<Box<Live>>,
 }
 
 fn sub(a: V3, b: V3) -> V3 {
@@ -83,11 +86,12 @@ impl App {
         let data = self.scene.contents.clone();
         let Some(blast) = data.explosions.get(&explosion) else { return };
         println!("[Explosion] {explosion:08X} en {at:.0?} : {} points, rayon {}.", blast.damage, blast.radius);
+        let burst = self.felt(at);
         if let Some(renderer) = self.renderer.as_mut() {
-            renderer.explode(at, blast.radius, blast.look);
+            renderer.explode(burst, blast.radius, blast.look);
         }
         for sound in blast.sounds {
-            self.audio.play_at(sound, at);
+            self.sound_at(sound, at);
         }
         let eye = raise(self.player.feet);
         let seen = share(length(sub(eye, at)), blast.image_radius);
@@ -101,17 +105,18 @@ impl App {
         // Un peu au-dessus du sol : partie d'une mine à plat, la vue buterait sur le moindre relief.
         let heart = [at[0], at[1], at[2] + 14.0];
         let player = self.scene.machine.player_form();
-        for (form, feet) in self.residents() {
+        let all = self.residents().into_iter().map(|who| (who, false)).chain(self.across().into_iter().map(|who| (who, true)));
+        for ((form, feet), across) in all.collect::<Vec<_>>() {
             let point = nearest(feet, heart);
             let strength = share(length(sub(point, heart)), blast.radius);
             // Le rayon ne vaut que pour le souffle. Certains projectiles infligent
             // tous leurs dégâts au choc, avec une explosion seulement visuelle.
-            let direct = form == struck && weapon != 0 && {
+            let direct = form == struck && weapon != 0 && !across && {
                 let sag = self.scene.cast_seen().map_or(0.0, |cast| cast.sag(form));
                 crate::arms::still_hit([feet[0], feet[1], feet[2] - sag], at)
             };
-            if (!direct && strength <= 0.0) || !self.corpse_visible(form)
-                || !blast.through && !self.in_sight(heart, raise(feet)) && !self.in_sight(heart, point)
+            if (!direct && strength <= 0.0) || !across && !self.corpse_visible(form)
+                || (across || !blast.through) && !self.sees_past(heart, raise(feet), across) && !self.sees_past(heart, point, across)
             {
                 continue;
             }
@@ -135,21 +140,25 @@ impl App {
                 self.blow_apart(form, at, weapon);
             } else if strength > 0.0 && blast.damage > 0.0 && self.scene.machine.can_target(form)
                 && self.scene.machine.strike(form, by, weapon, blast.damage * strength) > 0.0
-                && self.scene.machine.is_dead(form)
+                && self.scene.machine.is_dead(form) && !across
             {
                 self.blow_apart(form, point, weapon);
             }
             if strength <= 0.0 {
                 continue;
             }
-            if let Some(cast) = self.scene.cast_here() {
+            if let Some((cast, seam)) = self.cast_by(form) {
+                let (point, push, way) = match seam {
+                    Some(seam) => (seam.carry(point), seam.outward(push), seam.outward(way)),
+                    None => (point, push, way),
+                };
                 cast.shove(form, point, push);
                 cast.jolt(form, point, way.map(|v| v / far), (blast.damage * strength / crate::corpses::JOLTING).min(2.0));
             }
         }
         self.blast_player(blast.damage, blast.force, blast.radius, blast.through, heart);
         if let Some(fallout) = blast.fallout {
-            self.scene.machine.irradiate(at, fallout);
+            self.scene.machine.irradiate(burst, fallout);
         }
         self.blast_objects(blast.force, blast.radius, heart);
         if blast.damage > 0.0 {
@@ -197,9 +206,11 @@ impl App {
         let feet = self.player.feet;
         let point = nearest(feet, heart);
         let strength = share(length(sub(point, heart)), radius);
-        if strength <= 0.0 || damage <= 0.0 || !through && !self.in_sight(heart, raise(feet)) {
+        let across = self.player_across();
+        if strength <= 0.0 || damage <= 0.0 || (across || !through) && !self.sees_past(heart, raise(feet), across) {
             return;
         }
+        let (heart, feet, point) = (self.felt(heart), self.felt(feet), self.felt(point));
         let way = sub(raise(feet), heart);
         let far = length(way).max(1.0);
         let push = way.map(|v| v / far * force * strength * PUSH);
@@ -260,7 +271,7 @@ impl App {
         let Some(charge) = data.charges.get(&projectile) else { return false };
         let mut live = Live {
             charge: charge.clone(), by, weapon, place: self.scene.here, body: None, from, at: goal, age: 0.0,
-            lands: length(sub(goal, from)) / charge.speed.max(1.0), left: None, struck, puff: 0.0,
+            lands: length(sub(goal, from)) / charge.speed.max(1.0), left: None, struck, puff: 0.0, then: None,
         };
         if charge.lobbed {
             live.at = from;
@@ -271,8 +282,45 @@ impl App {
                 return false;
             }
         }
+        if let Some((sill, cell, seam)) = self.sill_between(from, goal).filter(|_| !charge.lobbed) {
+            // Elle passe la porte ouverte : une course jusqu'au seuil, une autre de là au but.
+            let speed = charge.speed.max(1.0);
+            live.lands = length(sub(sill, from)) / speed;
+            let rest = Live {
+                place: cell, from: seam.carry(sill), at: seam.carry(goal), lands: length(sub(goal, sill)) / speed, ..live.clone()
+            };
+            (live.at, live.then) = (sill, Some(Box::new(rest)));
+        }
         self.charges.push(live);
         true
+    }
+
+    /// Où ce trajet passe la porte ouverte, et le lieu où il continue.
+    fn sill_between(&self, from: V3, goal: V3) -> Option<(V3, u32, Seam)> {
+        let crossing = self.crossing()?;
+        let far = length(sub(goal, from));
+        let way = sub(goal, from).map(|v| v / far.max(1e-3));
+        let reach = crossing.door.pierced(from, way).filter(|&reach| reach < far)?;
+        Some((std::array::from_fn(|k| from[k] + way[k] * reach), crossing.cell, crossing.onward))
+    }
+
+    /// Une grenade passe la porte ouverte : le même jet reprend de l'autre côté.
+    fn hand_over(&mut self, live: &mut Live, before: V3) {
+        let Some((cell, seam)) = self.crossing().filter(|c| c.door.crossed(before, live.at)).map(|c| (c.cell, c.onward)) else { return };
+        let data = self.scene.contents.clone();
+        let Some(model) = self.broken_model(&live.charge.model) else { return };
+        let (Some(vfs), Some(renderer), Some(body)) = (self.vfs.clone(), self.renderer.as_mut(), live.body.clone()) else { return };
+        let Some(velocity) = self.scene.wreckage().0.velocity(&body) else { return };
+        let (here, at) = (self.scene.here, seam.carry(live.at));
+        self.scene.here = cell;
+        let next = self.scene.wreckage().0.toss(renderer, &vfs, &data, &model, at, seam.outward(velocity), live.charge.proximity > 1.0);
+        self.scene.here = here;
+        // Plus de place là-bas : elle rebondit où elle est.
+        if let Some(next) = next {
+            self.scene.wreckage().0.vanish(renderer, &body);
+            (live.body, live.at, live.place) = (Some(next), at, cell);
+            println!("[Explosion] La charge passe la porte.");
+        }
     }
 
     /// Le détonateur : tout ce que `who` a posé et qui l'attendait part.
@@ -301,20 +349,28 @@ impl App {
 
     /// Les charges en vol ou en attente.
     pub(crate) fn tick_charges(&mut self, dt: f32) {
+        // Ce qui vole dans un lieu qu'on ne voit plus n'y arrive pas.
+        let seen = [Some(self.scene.here), self.crossing().map(|crossing| crossing.cell)];
+        self.charges.retain(|live| seen.contains(&Some(live.place)));
         if self.charges.is_empty() {
             return;
         }
+        // Chacune une fois : celle qui change de lieu reprendra à l'image suivante.
+        let (mine, theirs) = std::mem::take(&mut self.charges).into_iter().partition(|live| live.place == self.scene.here);
+        self.fly(mine, dt);
+        self.on_far_side(|app| app.fly(theirs, dt));
+    }
+
+    /// Fait avancer ces charges, toutes dans le lieu dont on s'occupe.
+    fn fly(&mut self, mut going: Vec<Live>, dt: f32) {
         let here = self.scene.here;
         let residents = self.residents();
         let feet = self.player.feet;
         let exposed = self.player.mode == Mode::FirstPerson;
         let player = self.scene.machine.player_form();
-        let mut going = std::mem::take(&mut self.charges);
         let mut gone = Vec::new();
+        let mut moved = Vec::new();
         going.retain_mut(|live| {
-            if live.place != here {
-                return false;
-            }
             live.age += dt;
             let Some(body) = live.body.as_ref() else {
                 // Une roquette : sa flamme avance, puis elle touche.
@@ -323,20 +379,29 @@ impl App {
                     live.puff = TRAIL;
                     let t = live.age / live.lands.max(1e-3);
                     let at = std::array::from_fn(|k| live.from[k] + (live.at[k] - live.from[k]) * t);
+                    let (at, back) = (self.felt(at), self.felt_way(sub(live.from, live.at)));
                     if let Some(renderer) = self.renderer.as_mut() {
-                        renderer.emit(Effect::Muzzle, at, sub(live.from, live.at));
+                        renderer.emit(Effect::Muzzle, at, back);
                     }
                 }
                 if live.age >= live.lands {
-                    gone.push(live.clone());
+                    match live.then.take() {
+                        Some(rest) => moved.push(*rest),
+                        None => gone.push(live.clone()),
+                    }
                     return false;
                 }
                 return true;
             };
+            let before = live.at;
             match self.scene.wreckage().0.whereabouts(body) {
                 Some(at) => live.at = at,
                 // Balayée avec les plus vieux débris.
                 None => return false,
+            }
+            self.hand_over(live, before);
+            if live.place != here {
+                return true;
             }
             if let Some(left) = live.left.as_mut() {
                 *left -= dt;
@@ -368,11 +433,12 @@ impl App {
                     }));
             if stepped {
                 live.left = Some(WARNING);
-                self.audio.play_at(live.charge.warning, live.at);
+                self.sound_at(live.charge.warning, live.at);
             }
             true
         });
-        self.charges = going;
+        going.extend(moved);
+        self.charges.append(&mut going);
         for live in gone {
             if let (Some(body), Some(renderer)) = (live.body, self.renderer.as_mut()) {
                 self.scene.wreckage().0.vanish(renderer, &body);

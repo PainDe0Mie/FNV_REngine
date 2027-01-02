@@ -518,13 +518,25 @@ impl App {
         }
         for shot in 0..weapon.projectiles {
             let direction = self.scatter(forward, spread, shot);
-            let (distance, struck) = match self.trace(eye, direction) {
+            // Par la porte ouverte, elle finit sa course dans l'autre lieu.
+            let here = self.scene.here;
+            let past = self.past_threshold(eye, direction);
+            let hit = match past {
+                Some((cell, at, way)) => {
+                    self.scene.here = cell;
+                    self.trace(at, way)
+                }
+                None => self.trace(eye, direction),
+            };
+            self.scene.here = here;
+            let sill = past.and_then(|_| self.crossing()?.door.pierced(eye, direction)).unwrap_or(0.0);
+            let (distance, struck) = match hit {
                 Struck::Reference(target, distance) => (distance, target),
                 Struck::Loose(_, distance) | Struck::Scenery(distance, ..) => (distance, 0),
                 Struck::Nothing => (SHOT_RANGE, 0),
             };
             // Juste devant le mur, pour que le souffle n'y soit pas enfermé.
-            let goal = std::array::from_fn(|k| eye[k] + direction[k] * (distance - STANDOFF).max(1.0));
+            let goal = std::array::from_fn(|k| eye[k] + direction[k] * (sill + (distance - STANDOFF).max(1.0)));
             self.launch(weapon.projectile, form, player, from, [0.0; 3], goal, struck);
         }
         true

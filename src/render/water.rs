@@ -92,6 +92,11 @@ pub(super) fn resume<'a>(
         background.scratch.as_image_copy(),
         background.scene.size(),
     );
+    add_to(encoder, targets)
+}
+
+/// Une passe qui ajoute à l'image, sans la copier d'abord.
+pub(super) fn add_to<'a>(encoder: &'a mut wgpu::CommandEncoder, targets: &'a Layers) -> wgpu::RenderPass<'a> {
     let load = |view| {
         Some(wgpu::RenderPassColorAttachment {
             view,

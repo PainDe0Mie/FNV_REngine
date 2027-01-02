@@ -12,9 +12,11 @@
 use crate::App;
 use crate::arms::Struck;
 use crate::audio::Emitter;
+use crate::crossfire::HELD_OPEN;
 use crate::formats::esm::{Standing, Teleport};
 use crate::game::activate::Activatable;
 use crate::game::collision::{CollisionWorld, Gap};
+use crate::game::physics::Pane;
 use crate::game::player::Mode;
 use crate::render::doorway::Doorway;
 use crate::render::fixtures::{self, Fixtures};
@@ -63,6 +65,8 @@ pub(crate) struct Passage {
     eye: [f32; 3],
     /// Le battant avait fini de tourner à l'image d'avant.
     still: bool,
+    /// Le temps qu'elle attend encore ceux qui poursuivent le joueur.
+    held: f32,
 }
 
 impl Passage {
@@ -78,6 +82,17 @@ impl Passage {
     /// Le lieu et la porte de chaque côté, celui d'ici d'abord.
     pub(crate) fn sides(&self) -> [(u32, Doorway); 2] {
         [&self.here, &self.there].map(|side| (side.cell, side.door))
+    }
+
+    /// Ses deux côtés, celui de `cell` d'abord, si l'on peut y passer et que `cell` en est un.
+    pub(crate) fn ends(&self, cell: u32) -> Option<((u32, Doorway), (u32, Doorway))> {
+        let [here, there] = self.sides();
+        match cell {
+            _ if !self.clear => None,
+            _ if cell == here.0 => Some((here, there)),
+            _ if cell == there.0 => Some((there, here)),
+            _ => None,
+        }
     }
 
     /// De 0, fermée, à 1. Le jour qui passe grandit comme le sinus de l'angle du battant.
@@ -102,6 +117,12 @@ impl Scene {
             Some(mounted) => (&mut mounted.fixtures, &mut mounted.collision),
             None => (&mut self.fixtures, &mut self.collision),
         }
+    }
+
+    /// Le seuil de la porte ouverte, du côté où l'on est. Les grenades le passent ; les morts et les objets
+    /// libres s'y arrêtent, faute de quoi que ce soit derrière dans leur repère.
+    pub(crate) fn sill(&self) -> Option<Pane> {
+        self.sills.iter().flatten().find(|(cell, _)| *cell == self.here).map(|(_, door)| door.pane())
     }
 
     pub(crate) fn walls(&self, cell: u32) -> &CollisionWorld {
@@ -253,7 +274,7 @@ impl App {
             let b = there.door.seam(&here.door).carry(b);
             println!("[Seuil] Écart des battants : {:.0} unités.", (a[0] - b[0]).hypot(a[1] - b[1]));
         }
-        self.passage = Some(Passage { here, there, closing: false, clear: false, crossed: false, behind: Vec::new(), queue: 0.0, still: false, eye });
+        self.passage = Some(Passage { here, there, closing: false, clear: false, crossed: false, behind: Vec::new(), queue: 0.0, still: false, held: HELD_OPEN, eye });
         self.show_passage();
         println!("[Seuil] {:08X} s'ouvre en {:.1?}.", item.form, start.elapsed());
         Ok(())
@@ -395,9 +416,14 @@ impl App {
             return false;
         }
         if (away[0] - door.foot[0]).hypot(away[1] - door.foot[1]) > FORGOTTEN && progress.is_none() && passage.behind.is_empty() {
-            self.close_passage();
-            return false;
+            // Ceux qui le poursuivent la trouvent encore ouverte.
+            passage.held -= dt;
+            if passage.held <= 0.0 || !self.pursued() {
+                self.close_passage();
+                return false;
+            }
         }
+        let Some(passage) = &mut self.passage else { return false };
         // À pied, c'est le milieu du corps qui passe : l'œil est au-dessus.
         let raised = |[x, y, z]: [f32; 3]| [x, y, z + door.height.min(100.0) / 2.0];
         let (before, now) = if walking { (raised(self.last_feet), raised(feet)) } else { (before, eye) };
@@ -467,7 +493,7 @@ impl App {
         }
         let eye = self.renderer.as_ref().map_or(feet, |renderer| renderer.camera().position);
         self.passage = Some(Passage {
-            here: passage.there, there: passage.here, closing: false, clear: true, crossed: !passage.crossed, behind, queue: 0.0, still: false, eye,
+            here: passage.there, there: passage.here, closing: false, clear: true, crossed: !passage.crossed, behind, queue: 0.0, still: false, held: HELD_OPEN, eye,
         });
         self.show_passage();
         self.set_gap(true);

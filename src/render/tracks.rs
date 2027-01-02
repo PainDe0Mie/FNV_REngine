@@ -68,6 +68,12 @@ impl Tracks {
         self.0.clear();
     }
 
+    pub(super) fn carry(&mut self, seam: &super::super::windows::Seam) {
+        for (print, _) in &mut self.0 {
+            (print.centre, print.u, print.v) = (seam.carry(print.centre), seam.outward(print.u), seam.outward(print.v));
+        }
+    }
+
     fn add(&mut self, print: Sprite) {
         if self.0.len() == LIMIT {
             self.0.pop_front();

@@ -492,6 +492,11 @@ impl Debris {
         self.charge_rank(body).map(|_| self.world.bounding_sphere(**body).0)
     }
 
+    /// Sa vitesse, s'il est encore là.
+    pub fn velocity(&self, body: &Arc<u32>) -> Option<V> {
+        self.charge_rank(body).map(|_| self.world.velocity(**body))
+    }
+
     /// Fait disparaître un morceau lancé : la grenade a éclaté.
     pub fn vanish(&mut self, renderer: &mut Renderer, body: &Arc<u32>) {
         let Some(rank) = self.charge_rank(body) else { return };
@@ -550,6 +555,11 @@ impl Debris {
         }
         self.bursts.push_back(burst);
         self.bursts.back_mut()
+    }
+
+    /// Voir [`PhysicsWorld::bar`].
+    pub fn bar(&mut self, sill: Option<crate::game::physics::Pane>) {
+        self.world.bar(sill);
     }
 
     /// Fait tomber ce qui vole encore, et redessine ce qui a bougé.

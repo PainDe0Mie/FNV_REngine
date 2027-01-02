@@ -122,7 +122,7 @@ impl App {
     /// Le choc d'une arme sur une matière (voir [`impact`]).
     pub(crate) fn thud(&mut self, weapon: u32, kind: usize, at: [f32; 3]) {
         let sound = self.scene.contents.impacts.sound(weapon, kind);
-        self.audio.play_at(sound, at);
+        self.sound_at(sound, at);
     }
 
     /// La gerbe là où une balle du joueur s'est arrêtée, et son bruit si on donne l'arme.
@@ -150,20 +150,22 @@ impl App {
             Struck::Scenery(distance, normal, material) => (distance, Stop::Scenery { normal, material }),
             Struck::Nothing => return,
         };
-        // De l'autre côté d'une porte ouverte on entend le choc, mais les gerbes sont celles d'ici.
-        if let Some(back) = self.way_back() {
-            self.thud(weapon, kind, back.carry(std::array::from_fn(|k| eye[k] + direction[k] * distance)));
-            return;
-        }
+        let across = self.player_across();
         let Some(renderer) = self.renderer.as_mut() else { return };
         let end: [f32; 3] = std::array::from_fn(|k| eye[k] + direction[k] * distance);
-        let water = renderer.water_height_at(end[0], end[1]);
+        // Le renderer ne connaît que l'eau du lieu où est le joueur.
+        let water = if across { None } else { renderer.water_height_at(end[0], end[1]) };
         let Splash { kind: splashed, at, normal, mark } = splash(eye, direction, distance, stop, water);
         match *struck {
             Struck::Reference(target, _) if splashed == Effect::Blood && matches!(stop, Stop::Resident) => {
                 self.wound_at(target, at, direction)
             }
-            _ => renderer.emit_with_mark(splashed, at, normal, mark),
+            _ => {
+                let (at, normal) = (self.felt(at), self.felt_way(normal));
+                if let Some(renderer) = self.renderer.as_mut() {
+                    renderer.emit_with_mark(splashed, at, normal, mark);
+                }
+            }
         }
         self.thud(weapon, if splashed == Effect::Water { impact::WATER } else { kind }, at);
     }

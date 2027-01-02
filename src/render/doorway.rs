@@ -75,6 +75,18 @@ impl Doorway {
         [-self.normal[1], self.normal[0], 0.0]
     }
 
+    /// L'ouverture en deux triangles, un peu débordée : ce qui retient les corps que personne ne porte
+    /// d'un lieu à l'autre.
+    pub fn pane(&self) -> [[[f32; 3]; 3]; 2] {
+        let across = self.across();
+        let corner = |side: f32, up: f32| -> [f32; 3] {
+            let p: [f32; 3] = std::array::from_fn(|k| self.foot[k] + across[k] * side * (self.half + 20.0));
+            [p[0], p[1], p[2] + up]
+        };
+        let (a, b, c, d) = (corner(-1.0, -40.0), corner(1.0, -40.0), corner(1.0, self.height + 20.0), corner(-1.0, self.height + 20.0));
+        [[a, b, c], [a, c, d]]
+    }
+
     /// De combien un point est devant la porte ; négatif, il l'a franchie.
     pub fn side(&self, p: [f32; 3]) -> f32 {
         (0..2).map(|k| (p[k] - self.foot[k]) * self.normal[k]).sum()

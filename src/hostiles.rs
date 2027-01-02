@@ -19,7 +19,7 @@
 //! [`Machine::fighters`]: crate::game::script::exec::Machine::fighters
 
 use crate::App;
-use crate::formats::esm::{EsmContents, impact::FLESH, combat_style::{self, Allowed, CombatStyle}, vats::{HUMANOID, Part}};
+use crate::formats::esm::{EsmContents, Standing, impact::FLESH, combat_style::{self, Allowed, CombatStyle}, vats::{HUMANOID, Part}};
 use crate::flight::Nerve;
 use crate::game::animator::Stance;
 use crate::game::player::Mode;
@@ -119,6 +119,12 @@ pub(crate) struct Hostiles {
     pub(crate) guards: crate::sparring::Guards,
     /// Depuis combien de temps chacun se bat sans avoir appelé à l'aide ; l'infini une fois que c'est fait.
     calls: HashMap<u32, f32>,
+    /// La cible de celui dont c'est le tour est de l'autre côté de la porte ouverte.
+    pub(crate) across: bool,
+    /// On se bat de l'autre côté de la porte ouverte.
+    pub(crate) fought_beyond: bool,
+    /// Ceux qui sont à la porte ouverte, et où ils en ressortent.
+    pub(crate) leaving: Vec<(u32, Standing)>,
 }
 
 /// Un coup de près en route vers sa cible.
@@ -164,7 +170,8 @@ impl App {
         let mut markers = crate::game::hud::Landmarks::default();
         let origin = if self.player.mode == Mode::God { eye } else { self.player.feet };
         let bearing = |p: [f32; 3]| (p[0] - origin[0]).atan2(p[1] - origin[1]).to_degrees();
-        for &(actor, feet) in residents {
+        let beyond = self.across();
+        for (&(actor, feet), across) in residents.iter().map(|who| (who, false)).chain(beyond.iter().map(|who| (who, true))) {
             // La position d'abord : elle écarte presque tout le Mojave, alors que l'hostilité se lit
             // dans les factions des deux camps. À l'envers, ce parcours coûtait dix millisecondes.
             let near = distance(eye, feet) < SIGHT;
@@ -177,7 +184,7 @@ impl App {
             if attacking && near {
                 markers.hostile(bearing(feet));
             }
-            if aimed && (attacking || machine.hostile_to_player(actor)) && self.in_sight(eye, at) {
+            if aimed && (attacking || machine.hostile_to_player(actor)) && self.sees_past(eye, at, across) {
                 target = Some(actor);
                 nearest = along;
             }
@@ -191,7 +198,7 @@ impl App {
         self.hud_events.aimed = target;
         if let Some(form) = target {
             self.hud_events.target = Some((form, 1.5));
-        } else if self.hud_events.target.is_some_and(|(form, _)| !residents.iter().any(|r| r.0 == form)) {
+        } else if self.hud_events.target.is_some_and(|(form, _)| !residents.iter().chain(&beyond).any(|r| r.0 == form)) {
             self.hud_events.target = None;
         }
     }
@@ -235,14 +242,15 @@ impl App {
             self.hostiles.look = LOOK_EVERY;
             self.refresh_watchers();
             let sneaking = self.stealth.on;
-            for &(reference, feet) in &residents {
+            let beyond = self.across();
+            for (&(reference, feet), across) in residents.iter().map(|who| (who, false)).chain(beyond.iter().map(|who| (who, true))) {
                 let machine = &self.scene.machine;
                 if self.hidden.contains(&reference)
                     || !machine.can_act(reference)
                     || machine.combat_target(reference).is_some()
                     || !machine.hostile_to_player(reference)
                     || distance(feet, chest) > SIGHT
-                    || !self.in_sight(raise(feet), chest)
+                    || !self.sees_past(raise(feet), chest, across)
                     || sneaking && !machine.spots(reference, player)
                 {
                     continue;
@@ -251,18 +259,62 @@ impl App {
             }
         }
 
-        self.land_blows(&residents, chest, exposed, dt);
-
+        let landing = self.blows_due(dt);
         let mut still: HashSet<u32> = HashSet::new();
+        self.tick_fights(&landing, exposed, &mut still, dt);
+        let fighting = still.len();
+        self.on_far_side(|app| app.tick_fights(&landing, exposed, &mut still, dt));
+        self.hostiles.fought_beyond = still.len() > fighting;
+        self.let_through();
+        self.tick_claimants(&residents, chest, exposed, dt);
+        self.forget_searches(&still);
+        self.hostiles.magazines.forget(&still);
+        self.hostiles.flights.forget(&still);
+        self.drop_guards(&still);
+        self.hostiles.calls.retain(|actor, _| still.contains(actor));
+        let stopped = self.hostiles.tactics.forget(&still, dt);
+        self.hostiles.chasing.extend(stopped);
+        // Ceux qui ne se battent plus oublient leur poursuite et leur cadence.
+        self.hostiles.cooldowns.retain(|actor, _| still.contains(actor));
+        let gone: Vec<u32> = self.hostiles.chasing.iter().filter(|a| !still.contains(a)).copied().collect();
+        for actor in gone {
+            self.calm(actor);
+        }
+        // Et rangent leur arme, dès qu'ils sont là pour le faire.
+        let idle: Vec<u32> = self.hostiles.drawn.iter().filter(|a| !still.contains(a)).copied().collect();
+        for actor in idle {
+            if self.cast_by(actor).is_some_and(|(cast, _)| cast.sheathe(actor)) {
+                self.hostiles.drawn.remove(&actor);
+                self.back_to_routine(actor);
+            }
+        }
+        self.apply_script_effects();
+    }
+
+    /// Les combats du lieu dont on s'occupe : celui du joueur, puis celui que montre la porte ouverte.
+    fn tick_fights(&mut self, landing: &[Blow], exposed: bool, still: &mut HashSet<u32>, dt: f32) {
+        let player = self.scene.machine.player_form();
+        let chest = self.chest();
+        let residents = self.residents();
+        let beyond = self.across();
+        let (player_across, here) = (self.player_across(), self.scene.here);
+        self.land_blows(landing, &residents, &beyond, chest, exposed);
         for (actor, target) in self.scene.machine.fighters() {
             // Pas ici : il se battra quand on le retrouvera.
-            let Some(&(_, feet)) = residents.iter().find(|(r, _)| *r == actor) else { continue };
+            let Some(&(_, feet)) = residents.iter().find(|(r, _)| *r == actor).filter(|_| self.scene.machine.is_at(actor, here)) else {
+                continue;
+            };
             still.insert(actor);
             let sought = if target == player && exposed { self.seek(actor, dt) } else { Ok(None) };
+            self.hostiles.across = match target == player {
+                true => player_across,
+                false => !residents.iter().any(|(r, _)| *r == target),
+            };
             let aim = match target == player {
                 true => exposed.then_some(chest).and_then(|chest| Some(sought.ok()?.unwrap_or(chest))),
                 false => residents
                     .iter()
+                    .chain(&beyond)
                     .find(|(r, _)| *r == target)
                     .filter(|_| self.scene.machine.can_act(target))
                     .map(|&(_, at)| [at[0], at[1], at[2] + EYE]),
@@ -313,7 +365,7 @@ impl App {
                 self.tick_magazine(actor, attack.weapon, dt);
                 continue;
             }
-            if !blind && reach && self.in_sight(raise(feet), aim) {
+            if !blind && reach && self.sees_foe(raise(feet), aim) {
                 if self.hostiles.chasing.remove(&actor)
                     && let Some(cast) = self.scene.cast_here()
                 {
@@ -340,7 +392,7 @@ impl App {
                     // Un coup de près se finit avant le suivant ; un tir, lui, coupe le recul.
                     let pause = if attack.ranged { attack.interval } else { attack.interval.max(swing.duration) };
                     self.hostiles.cooldowns.insert(actor, pause);
-                    self.audio.play_at(attack.sound, feet);
+                    self.sound_at(attack.sound, feet);
                     match attack.ranged {
                         true => {
                             self.strike(actor, target, &attack, feet, aim);
@@ -360,6 +412,10 @@ impl App {
                 }
                 // La cible bouge : le but de la poursuite la suit à chaque image.
                 self.hostiles.chasing.insert(actor);
+                if self.hostiles.across {
+                    self.head_for_door(actor, feet);
+                    continue;
+                }
                 // Le but est aux pieds de la cible, pas à son torse.
                 let ground = match target == player {
                     true => aim[2] - (chest[2] - self.player.feet[2]),
@@ -371,29 +427,12 @@ impl App {
                 }
             }
         }
-        self.tick_claimants(&residents, chest, exposed, dt);
-        self.forget_searches(&still);
-        self.hostiles.magazines.forget(&still);
-        self.hostiles.flights.forget(&still);
-        self.drop_guards(&still);
-        self.hostiles.calls.retain(|actor, _| still.contains(actor));
-        let stopped = self.hostiles.tactics.forget(&still, dt);
-        self.hostiles.chasing.extend(stopped);
-        // Ceux qui ne se battent plus oublient leur poursuite et leur cadence.
-        self.hostiles.cooldowns.retain(|actor, _| still.contains(actor));
-        let gone: Vec<u32> = self.hostiles.chasing.iter().filter(|a| !still.contains(a)).copied().collect();
-        for actor in gone {
-            self.calm(actor);
-        }
-        // Et rangent leur arme, dès qu'ils sont là pour le faire.
-        let idle: Vec<u32> = self.hostiles.drawn.iter().filter(|a| !still.contains(a)).copied().collect();
-        for actor in idle {
-            if self.scene.cast_here().is_some_and(|cast| cast.sheathe(actor)) {
-                self.hostiles.drawn.remove(&actor);
-                self.back_to_routine(actor);
-            }
-        }
-        self.apply_script_effects();
+        self.hostiles.across = false;
+    }
+
+    /// Rien de solide entre celui dont c'est le tour et sa cible.
+    pub(crate) fn sees_foe(&self, from: [f32; 3], to: [f32; 3]) -> bool {
+        self.sees_past(from, to, self.hostiles.across)
     }
 
     /// Les propriétaires qui réclament leur bien : ils viennent au voleur et lui font face, sans
@@ -444,12 +483,13 @@ impl App {
             return;
         }
         self.hostiles.calls.insert(actor, f32::INFINITY);
-        let near: Vec<u32> = residents
-            .iter()
-            .filter(|&&(who, at)| who != actor && !self.hidden.contains(&who) && distance(at, feet) <= ALARM)
-            .filter(|&&(who, _)| self.scene.machine.helps(who, actor))
-            .filter(|&&(_, at)| distance(at, feet) <= NEXT_ROOM || self.in_sight(raise(at), raise(feet)))
-            .map(|&(who, _)| who)
+        let beyond = self.across();
+        let all = residents.iter().map(|&who| (who, false)).chain(beyond.into_iter().map(|who| (who, true)));
+        let near: Vec<u32> = all
+            .filter(|&((who, at), _)| who != actor && !self.hidden.contains(&who) && distance(at, feet) <= ALARM)
+            .filter(|&((who, _), _)| self.scene.machine.helps(who, actor))
+            .filter(|&((_, at), across)| distance(at, feet) <= NEXT_ROOM || self.sees_past(raise(at), raise(feet), across))
+            .map(|((who, _), _)| who)
             .collect();
         let coming = self.scene.machine.call_for_help(actor, foe, &near);
         if !coming.is_empty() {
@@ -464,26 +504,26 @@ impl App {
             return Vec::new();
         }
         let chest = self.chest();
-        let cast = match self.scene.here {
-            0 => self.scene.cast.as_ref(),
-            cell => self.scene.interiors.get(&cell).and_then(|m| m.cast.as_ref()),
-        };
-        let mut seen: Vec<(f32, u32)> = cast
-            .map(|cast| cast.onlookers())
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|&(who, at, yaw)| {
+        let here = self.scene.cast_seen().map(|cast| cast.onlookers()).unwrap_or_default();
+        // Et ceux qui regardent par la porte ouverte, là où le seuil les met.
+        let beyond = self.crossing().and_then(|crossing| {
+            let (cast, back) = (self.scene.cast_at(crossing.cell)?, crossing.onward.reversed());
+            Some(cast.onlookers().into_iter().map(|(who, at, yaw)| (who, back.carry(at), yaw - back.turn())).collect::<Vec<_>>())
+        });
+        let all = here.into_iter().map(|who| (who, false)).chain(beyond.into_iter().flatten().map(|who| (who, true)));
+        let mut seen: Vec<(f32, u32)> = all
+            .filter(|&((who, at, yaw), across)| {
                 let far = distance(at, chest);
                 if far > SIGHT || self.hidden.contains(&who) || !self.scene.machine.can_act(who) {
                     return false;
                 }
                 let facing = in_field(at, yaw, chest);
                 match self.stealth.on {
-                    true => self.gives_away(far, facing, self.in_sight(raise(at), chest)),
-                    false => (far <= HEARING || facing) && self.in_sight(raise(at), chest),
+                    true => self.gives_away(far, facing, self.sees_past(raise(at), chest, across)),
+                    false => (far <= HEARING || facing) && self.sees_past(raise(at), chest, across),
                 }
             })
-            .map(|(who, at, _)| (distance(at, chest), who))
+            .map(|((who, at, _), _)| (distance(at, chest), who))
             .collect();
         seen.sort_by(|a, b| a.0.total_cmp(&b.0));
         seen.into_iter().map(|(_, who)| who).collect()
@@ -554,9 +594,8 @@ impl App {
         }
     }
 
-    /// Les coups de près dont l'instant est venu : ils portent si l'attaquant est encore debout et
-    /// sa cible encore à portée.
-    fn land_blows(&mut self, residents: &[(u32, [f32; 3])], chest: [f32; 3], exposed: bool, dt: f32) {
+    /// Les coups de près dont l'instant est venu.
+    fn blows_due(&mut self, dt: f32) -> Vec<Blow> {
         for blow in &mut self.hostiles.blows {
             blow.left -= dt;
         }
@@ -565,14 +604,22 @@ impl App {
         blows.retain(|blow| flinches.busy(blow.actor) <= 0.0);
         let (landing, coming) = self.hostiles.blows.drain(..).partition(|blow| blow.left <= 0.0);
         self.hostiles.blows = coming;
+        landing
+    }
+
+    /// Ceux qu'on porte dans ce lieu : ils touchent si l'attaquant est encore debout et sa cible encore à
+    /// portée.
+    fn land_blows(
+        &mut self, landing: &[Blow], residents: &[(u32, [f32; 3])], beyond: &[(u32, [f32; 3])], chest: [f32; 3], exposed: bool,
+    ) {
         let player = self.scene.machine.player_form();
         let place = |form: u32| residents.iter().find(|(r, _)| *r == form).map(|&(_, at)| at);
-        let landing: Vec<Blow> = landing;
-        for Blow { actor, target, force, .. } in landing {
+        let facing = |form: u32| place(form).or_else(|| beyond.iter().find(|(r, _)| *r == form).map(|&(_, at)| at));
+        for &Blow { actor, target, force, .. } in landing {
             let Some(feet) = place(actor).filter(|_| self.scene.machine.can_act(actor)) else { continue };
             let aim = match target == player {
                 true => exposed.then_some(chest),
-                false => place(target).filter(|_| self.scene.machine.can_target(target)).map(raise),
+                false => facing(target).filter(|_| self.scene.machine.can_target(target)).map(raise),
             };
             let Some(aim) = aim else { continue };
             let mut attack = self.attack_by(actor);
@@ -586,7 +633,7 @@ impl App {
     /// Un habitant qui cesse le combat s'arrête là où il est.
     pub(crate) fn calm(&mut self, actor: u32) {
         if self.hostiles.chasing.remove(&actor)
-            && let Some(cast) = self.scene.cast_here()
+            && let Some((cast, _)) = self.cast_by(actor)
         {
             cast.hunt(actor, None);
             self.back_to_routine(actor);
@@ -596,7 +643,7 @@ impl App {
     /// Le combat est fini pour lui : il reprend sa journée, ou la consigne de sa quête, au lieu de
     /// rester planté là où il s'est battu.
     fn back_to_routine(&mut self, actor: u32) {
-        if let Some(cast) = self.scene.cast_here() {
+        if let Some((cast, _)) = self.cast_by(actor) {
             cast.resume(actor);
         }
         self.directed.remove(&actor);
@@ -671,7 +718,7 @@ impl App {
     fn strike(&mut self, actor: u32, target: u32, attack: &Attack, feet: [f32; 3], aim: [f32; 3]) {
         if attack.flash {
             let muzzle = self.scene.cast_here().and_then(|cast| cast.muzzle(actor));
-            self.resident_muzzle(muzzle, raise(feet), aim);
+            self.resident_muzzle(muzzle.map(|at| self.felt(at)), self.felt(raise(feet)), self.felt(aim));
         }
         let far = flat(feet, aim);
         let chance = match attack.ranged {
@@ -742,9 +789,11 @@ impl App {
             }
         }
         self.thud(arm, FLESH, aim);
+        let (from, hurt, standing) = (self.felt(feet), self.felt(aim), self.felt(self.player.feet));
         let character = &mut self.character;
         if damage > 0. {
-            self.hud_events.hit(feet, self.player.feet);
+            let (feet, aim) = (from, hurt);
+            self.hud_events.hit(feet, standing);
             self.avatar.shove(aim, crate::corpses::push(&self.scene.contents, attack.weapon, per_shot, raise(feet), aim));
             self.avatar.poise.jolt(aim, std::array::from_fn(|k| aim[k] - raise(feet)[k]), damage / crate::corpses::JOLTING);
         }

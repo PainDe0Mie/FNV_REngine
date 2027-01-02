@@ -405,6 +405,12 @@ impl Scene {
         };
         let Some(place) = beyond.or(place) else { return };
         self.sync_cast_of(place, renderer, None);
+        if beyond.is_some() {
+            // Celui qu'une balle y a tué tombe.
+            let here = std::mem::replace(&mut self.here, place);
+            self.tumble(eye, dt);
+            self.here = here;
+        }
         if let Some((cast, solid)) = self.cast_with_scenery(place) {
             cast.animate(renderer, solid, eye, hour, dt);
         }

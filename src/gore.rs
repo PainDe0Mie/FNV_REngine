@@ -157,9 +157,10 @@ impl App {
     /// Le sang d'un coup qui n'arrache rien : `way` est la direction du coup.
     pub(crate) fn wound_at(&mut self, who: u32, at: V3, way: V3) {
         let flesh = self.flesh_of(who);
+        let (seen, toward) = (self.felt(at), self.felt_way(way));
         let Some(renderer) = self.renderer.as_mut() else { return };
         if flesh == Flesh::Machine {
-            return renderer.emit_with_mark(Effect::Metal, at, way.map(|v| -v), false);
+            return renderer.emit_with_mark(Effect::Metal, seen, toward.map(|v| -v), false);
         }
         self.gore.count = self.gore.count.wrapping_add(1);
         let seed = self.gore.count.wrapping_mul(7919);
@@ -167,9 +168,10 @@ impl App {
         let back = way.map(|v| -v);
         let mist = flesh.colors()[1];
         let blood = renderer.blood();
-        blood.mist(at, back.map(|v| v * 55.0), [2.0, 11.0], mist, 0.42, 0.4, roll(seed, 1));
+        blood.mist(seen, toward.map(|v| -v * 55.0), [2.0, 11.0], mist, 0.42, 0.4, roll(seed, 1));
         let out: V3 = std::array::from_fn(|k| at[k] + way[k] * 14.0);
-        blood.mist(out, way.map(|v| v * 150.0), [2.5, 15.0], mist, 0.38, 0.5, roll(seed, 2));
+        let leaves = std::array::from_fn(|k| seen[k] + toward[k] * 14.0);
+        blood.mist(leaves, toward.map(|v| v * 150.0), [2.5, 15.0], mist, 0.38, 0.5, roll(seed, 2));
         self.spray(at, back, [0.0; 3], 5, 0.7, [40.0, 120.0], 0.19, flesh, seed ^ 0x11);
         self.spray(out, way, [0.0; 3], 11, 0.45, [110.0, 330.0], 0.23, flesh, seed ^ 0x22);
     }
@@ -189,8 +191,13 @@ impl App {
                 (Fall::trace(solid, ground, at, velocity), width * (0.45 + 1.1 * roll(seed, rank + 4)), rank)
             })
             .collect();
+        let back = self.way_back();
         let Some(renderer) = self.renderer.as_mut() else { return };
         for (fall, width, rank) in falls {
+            let fall = match &back {
+                Some(back) => fall.carried(back),
+                None => fall,
+            };
             // Une goutte sur deux laisse une tache qui se voie.
             let stain = if roll(seed, rank + 5) < 0.55 { width * (9.0 + 16.0 * roll(seed, rank + 6)) } else { 0.0 };
             let shade = 0.75 + 0.5 * roll(seed, rank + 7);
@@ -201,12 +208,36 @@ impl App {
     /// Fait gicler ce qui vient d'être arraché, et couler ce qui saigne encore. À appeler une fois par
     /// image, quand les morts ont été posés.
     pub(crate) fn tick_gore(&mut self, dt: f32) {
+        // Ceux des lieux qu'on ne voit plus ne saignent plus.
+        let seen = [Some(self.scene.here), self.crossing().map(|crossing| crossing.cell)];
+        let machine = &self.scene.machine;
+        let there = |who: u32| seen.iter().flatten().any(|&place| machine.is_at(who, place));
+        self.gore.jets.retain(|jet| there(jet.reference));
+        self.gore.pools.retain(|pool| there(pool.1));
+        self.gush(dt);
+        self.on_far_side(|app| app.gush(dt));
+    }
+
+    /// Une bouffée de sang ou de fumée, là où le joueur la voit.
+    #[allow(clippy::too_many_arguments)]
+    fn puff(&mut self, at: V3, drift: V3, size: [f32; 2], color: V3, opacity: f32, life: f32, seed: f32) {
+        let (at, drift) = (self.felt(at), self.felt_way(drift));
+        if let Some(renderer) = self.renderer.as_mut() {
+            renderer.blood().mist(at, drift, size, color, opacity, life, seed);
+        }
+    }
+
+    fn gush(&mut self, dt: f32) {
+        let here = self.scene.here;
         let tears = self.scene.cast_here().map(|cast| cast.take_tears()).unwrap_or_default();
         for tear in tears {
             self.burst_open(tear);
         }
         let mut jets = std::mem::take(&mut self.gore.jets);
         jets.retain_mut(|jet| {
+            if !self.scene.machine.is_at(jet.reference, here) {
+                return true;
+            }
             jet.age += dt;
             let left = 1.0 - jet.age / BLEED;
             let Some(stumps) = self.scene.cast_seen().map(|cast| cast.stumps(jet.reference, jet.kind)) else { return false };
@@ -225,10 +256,10 @@ impl App {
             if count > 0.0 {
                 jet.seed = jet.seed.wrapping_add(0x9E37);
                 self.spray(at, way, drift, count as u32, 0.13, [70.0 * force + 20.0, 230.0 * force + 40.0], 0.40, jet.flesh, jet.seed);
-                if roll(jet.seed, 77) < 0.25 && let Some(renderer) = self.renderer.as_mut() {
+                if roll(jet.seed, 77) < 0.25 {
                     let color = jet.flesh.colors()[1];
                     let out = std::array::from_fn(|k| drift[k] + way[k] * 90.0 * force);
-                    renderer.blood().mist(at, out, [2.0, 9.0], color, 0.35 * force, 0.4, roll(jet.seed, 78));
+                    self.puff(at, out, [2.0, 9.0], color, 0.35 * force, 0.4, roll(jet.seed, 78));
                 }
             }
             true
@@ -237,6 +268,9 @@ impl App {
 
         let mut pools = std::mem::take(&mut self.gore.pools);
         pools.retain_mut(|(wait, who, kind, side, flesh)| {
+            if !self.scene.machine.is_at(*who, here) {
+                return true;
+            }
             *wait -= dt;
             if *wait > 0.0 {
                 return true;
@@ -245,10 +279,11 @@ impl App {
             let Some((at, _)) = stump else { return false };
             let above = [at[0], at[1], at[2] + 12.0];
             let floor = self.scene.solid().ray_surface(above, [0.0, 0.0, -1.0], 60.0, self.scene.relief());
-            if let (Some((far, normal, _)), Some(renderer)) = (floor, self.renderer.as_mut()) {
+            let stain = floor.map(|(far, normal, _)| (self.felt([at[0], at[1], above[2] - far]), self.felt_way(normal)));
+            if let (Some((spot, normal)), Some(renderer)) = (stain, self.renderer.as_mut()) {
                 let seed = roll(*who, u32::from(*kind) * 2 + *side as u32);
                 let size = if *side == 0 { 20.0 } else { 11.0 } * (0.8 + 0.5 * seed);
-                renderer.blood().stain([at[0], at[1], above[2] - far], normal, size, 7.0, flesh.colors()[0], seed);
+                renderer.blood().stain(spot, normal, size, 7.0, flesh.colors()[0], seed);
             }
             false
         });
@@ -264,10 +299,11 @@ impl App {
         let whole = kind == 0;
 
         if flesh == Flesh::Machine {
+            let (seen, toward) = (self.felt(at), self.felt_way(way));
             if let Some(renderer) = self.renderer.as_mut() {
-                renderer.emit_with_mark(Effect::Metal, at, way, false);
+                renderer.emit_with_mark(Effect::Metal, seen, toward, false);
                 let smoke = [0.10, 0.10, 0.10];
-                renderer.blood().mist(at, way.map(|v| v * 60.0), [5.0, 34.0], smoke, 0.7, 1.4, roll(seed, 1));
+                self.puff(at, way.map(|v| v * 60.0), [5.0, 34.0], smoke, 0.7, 1.4, roll(seed, 1));
             }
         } else {
             let color = flesh.colors()[1];
@@ -277,16 +313,15 @@ impl App {
                 (_, true) => (6, 27.0),
                 _ => (3, 16.0),
             };
-            if let Some(renderer) = self.renderer.as_mut() {
-                let blood = renderer.blood();
-                blood.mist(at, [0.0, 0.0, 25.0], [6.0, grown], color, if burst { 0.62 } else { 0.45 }, 0.8, roll(seed, 2));
+            {
+                self.puff(at, [0.0, 0.0, 25.0], [6.0, grown], color, if burst { 0.62 } else { 0.45 }, 0.8, roll(seed, 2));
                 for n in 0..count {
                     let rank = 100 + n * 8;
                     let fast = 90.0 + 260.0 * roll(seed, rank + 3);
                     let out = cone(way, if burst { 1.6 } else { 0.7 }, seed, rank);
                     let size = grown * (0.3 + 0.4 * roll(seed, rank + 4));
                     let life = 0.4 + 0.45 * roll(seed, rank + 5);
-                    blood.mist(at, out.map(|v| v * fast), [2.0, size], color, 0.42, life, roll(seed, rank + 6));
+                    self.puff(at, out.map(|v| v * fast), [2.0, size], color, 0.42, life, roll(seed, rank + 6));
                 }
             }
             let drops = if whole { 120 } else if burst { 80 } else { 42 };
@@ -306,7 +341,7 @@ impl App {
             (_, true) => named("fxflinderbodybloodspout"),
             (_, false) => named("fxmeleehandfleshtear"),
         };
-        self.audio.play_at(sound, at);
+        self.sound_at(sound, at);
     }
 
     /// Jette les morceaux que le plugin donne à ce membre.

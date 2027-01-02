@@ -63,8 +63,14 @@ impl App {
     /// Fait faire un geste. Rend `false` si personne ne l'a fait.
     pub(crate) fn act(&mut self, who: u32, idle: u32, ordered: bool) -> bool {
         let contents = self.scene.contents.clone();
+        let here = self.scene.here;
+        let place = match self.crossing() {
+            // On le voit par la porte ouverte.
+            Some(crossing) if !self.scene.machine.is_at(who, here) => crossing.cell,
+            _ => here,
+        };
         let (Some(renderer), Some(vfs)) = (self.renderer.as_mut(), self.vfs.clone()) else { return false };
-        let Some(cast) = self.scene.cast_here() else { return false };
+        let Some(cast) = self.scene.cast_of(place) else { return false };
         let done = cast.gesture(renderer, &vfs, &contents, who, idle, ordered);
         if done {
             self.acting.last.insert(who, idle);

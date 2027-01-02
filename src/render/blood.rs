@@ -77,6 +77,13 @@ impl Fall {
         }
         Self { from, velocity, time: LONGEST, lands: None }
     }
+
+    /// La même chute, vue de l'autre côté d'une porte ouverte.
+    pub fn carried(mut self, seam: &super::windows::Seam) -> Self {
+        (self.from, self.velocity) = (seam.carry(self.from), seam.outward(self.velocity));
+        self.lands = self.lands.map(|(at, normal)| (seam.carry(at), seam.outward(normal)));
+        self
+    }
 }
 
 struct Mist {
@@ -125,6 +132,17 @@ impl Blood {
         self.mists.clear();
         self.drops.clear();
         self.stains.clear();
+    }
+
+    /// Le joueur passe une porte ouverte : ce qui vole et ce qui tache reste où il le voyait.
+    pub(super) fn carry(&mut self, seam: &super::windows::Seam) {
+        for mist in &mut self.mists {
+            (mist.at, mist.velocity) = (seam.carry(mist.at), seam.outward(mist.velocity));
+        }
+        self.drops = std::mem::take(&mut self.drops).into_iter().map(|drop| Drop { fall: drop.fall.carried(seam), ..drop }).collect();
+        for stain in &mut self.stains {
+            (stain.at, stain.normal) = (seam.carry(stain.at), seam.outward(stain.normal));
+        }
     }
 
     /// Une bouffée de gouttelettes. `size` : son rayon en naissant, puis en finissant.

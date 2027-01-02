@@ -262,7 +262,7 @@ se choisissent séparément sur les cartes compatibles.
 - La même option donne du poids aux manteaux, aux robes et aux jupes : ils traînent,
   dépassent à l’arrêt, s’écartent devant les jambes et prennent le vent. Les cheveux longs
   suivent la tête avec un peu de retard.
-- **Environnement** règle l’herbe, les nuages, le ciel, le vent et **Charger les intérieurs** : on voit dans les maisons par leurs vitres, et leurs portes s’ouvrent sur la pièce, où l’on entre en marchant, sans chargement. La nuit, leur lumière sort par la porte ouverte et par les fenêtres.
+- **Environnement** règle l’herbe, les nuages, le ciel, le vent et **Charger les intérieurs** : on voit dans les maisons par leurs vitres, et leurs portes s’ouvrent sur la pièce, où l’on entre en marchant, sans chargement. La nuit, leur lumière sort par la porte ouverte et par les fenêtres. On s’y bat d’un côté à l’autre : les ennemis tirent par la porte ouverte et la passent pour vous suivre, grenades et roquettes aussi.
 
 La commande `ombres 1024` fixe la résolution des ombres du soleil pour cette
 session. Elle reste valable en passant une porte ou en chargeant une partie,

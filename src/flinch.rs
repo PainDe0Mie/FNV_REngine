@@ -58,7 +58,7 @@ impl App {
             if !self.hostiles.flinches.may(who) {
                 continue;
             }
-            let Some((folder, moving)) = self.scene.cast_here().and_then(|cast| {
+            let Some((folder, moving)) = self.cast_by(who).and_then(|(cast, _)| {
                 cast.gait(who).map(|(folder, moving)| (folder.to_owned(), moving))
             }) else { continue };
             let branches = self.hostiles.flinches.branches.entry(folder).or_insert_with_key(|folder| {
@@ -66,7 +66,7 @@ impl App {
             }).clone();
             let Some(idle) = self.scene.machine.flinch(&contents.gestures, &branches, who, limb, moving) else { continue };
             if self.act(who, idle, true)
-                && let Some(cast) = self.scene.cast_here()
+                && let Some((cast, _)) = self.cast_by(who)
             {
                 let time = cast.gesture_left(who);
                 println!("[Combat] {who:08X} accuse le coup ({time:.1} s).");

@@ -108,7 +108,7 @@ impl App {
             self.drop_footwork(actor);
             self.hostiles.flights.away.insert(actor, Flight { goal: None, rethink: 0.0, hidden: 0.0 });
         }
-        let seen = self.in_sight(raise(feet), at);
+        let seen = self.sees_foe(raise(feet), at);
         let data = &self.scene.contents;
         let (inside, outside) = (data.setting("fFleeDistanceInterior", 3_000.0), data.setting("fFleeDistanceExterior", 5_000.0));
         let enough = if self.scene.here == 0 { outside } else { inside };

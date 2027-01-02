@@ -82,6 +82,9 @@ const LOST: f32 = 40.0;
 pub struct Surroundings<'a> {
     pub solid: &'a CollisionWorld,
     pub ground: Option<&'a HeightField>,
+    /// Le seuil d'une porte ouverte sur un autre lieu. Le décor s'y arrête : un mort que sa course y
+    /// emporte tomberait dans le vide.
+    pub sill: Option<[[V3; 3]; 2]>,
 }
 
 /// Un bout de capsule, palpé contre le décor.
@@ -465,7 +468,7 @@ impl Doll {
             return !self.asleep;
         }
         self.gather(around.solid, dt);
-        let near = self.near_each(dt);
+        let near = self.near_each(dt, around.sill);
         self.keep_in_sight(&near);
         let steps = ((dt / SUBSTEP).ceil() as usize).clamp(1, MAX_SUBSTEPS);
         let h = (dt / steps as f32).min(SUBSTEP);
@@ -572,10 +575,11 @@ impl Doll {
     }
 
     /// Les triangles que chaque membre peut toucher pendant cette image.
-    fn near_each(&self, dt: f32) -> Vec<Vec<Facet>> {
+    fn near_each(&self, dt: f32, sill: Option<[[V3; 3]; 2]>) -> Vec<Vec<Facet>> {
         let facets: Vec<(Facet, V3, V3)> = self
             .walls
             .iter()
+            .chain(sill.iter().flatten())
             .filter_map(|t| {
                 let normal = cross(sub(t[1], t[0]), sub(t[2], t[0]));
                 let area = length(normal);
@@ -1189,6 +1193,27 @@ mod tests {
             .fold(0.0, f32::max)
     }
 
+    /// Abattu en courant vers une porte ouverte, il s'arrête au seuil : derrière, le plancher manque.
+    #[test]
+    fn a_body_carried_to_an_open_door_stays_on_its_side() {
+        let solid = slab([[-600.0, -600.0, 0.0], [60.0, -600.0, 0.0], [60.0, 600.0, 0.0], [-600.0, 600.0, 0.0]]);
+        let (a, b, c, d) = ([60.0, -60.0, -40.0], [60.0, 60.0, -40.0], [60.0, 60.0, 160.0], [60.0, -60.0, 160.0]);
+        let drop = |sill: Option<[[V3; 3]; 2]>| {
+            let (ragdoll, skeleton, pose) = chain(5, 1.0, ball());
+            let mut doll = Doll::new(&ragdoll, &skeleton, &pose, None).unwrap();
+            for body in &mut doll.bodies {
+                body.velocity = [260.0, 0.0, 0.0];
+            }
+            let around = Surroundings { solid: &solid, ground: None, sill };
+            for _ in 0..240 {
+                doll.step(FRAME, around);
+            }
+            doll.bodies.iter().map(|b| b.position[2]).fold(f32::INFINITY, f32::min)
+        };
+        assert!(drop(None) < -50.0, "sans rien pour le retenir, il tombe");
+        assert!(drop(Some([[a, b, c], [a, c, d]])) > 0.0, "il reste sur le plancher");
+    }
+
     #[test]
     fn a_standing_body_falls_and_sleeps_on_the_floor() {
         for hinge in [ball(), knee()] {
@@ -1196,7 +1221,7 @@ mod tests {
             let mut doll = Doll::new(&ragdoll, &skeleton, &pose, None).unwrap();
             doll.push([0.0, 0.0, 90.0], [600.0, 300.0, 0.0]);
             let solid = floor();
-            let time = fall(&mut doll, Surroundings { solid: &solid, ground: None });
+            let time = fall(&mut doll, Surroundings { solid: &solid, ground: None, sill: None });
             let top = doll.bodies.iter().map(|b| b.position[2]).fold(0.0, f32::max);
             assert!(top < 12.0, "encore debout : {top}");
             assert!(doll.floor() > -0.5, "enfoncé de {}", doll.floor());
@@ -1214,13 +1239,13 @@ mod tests {
         assert_eq!(doll.links.len(), 3);
         assert_eq!(doll.piece, [0, 0, 0, 1, 1]);
         let solid = floor();
-        fall(&mut doll, Surroundings { solid: &solid, ground: None });
+        fall(&mut doll, Surroundings { solid: &solid, ground: None, sill: None });
         assert!(doll.floor() > -0.5 && worst_gap(&doll) < 0.5);
         assert!(doll.bodies[3].position[0] - doll.heart()[0] > 30.0, "{:?}", doll.bodies[3].position);
         // Le pousser ne pousse plus le corps.
         let heart = doll.heart();
         doll.push(doll.bodies[4].position, [3_000.0, 0.0, 0.0]);
-        fall(&mut doll, Surroundings { solid: &solid, ground: None });
+        fall(&mut doll, Surroundings { solid: &solid, ground: None, sill: None });
         assert!(length(sub(doll.heart(), heart)) < 3.0);
     }
 
@@ -1231,7 +1256,7 @@ mod tests {
         assert_eq!(doll.sever(&skeleton, 2, None, false), Some(2));
         doll.push([0.0, 0.0, 30.0], [600.0, 0.0, 0.0]);
         let solid = floor();
-        fall(&mut doll, Surroundings { solid: &solid, ground: None });
+        fall(&mut doll, Surroundings { solid: &solid, ground: None, sill: None });
         assert_eq!(doll.links.len(), 1);
         assert!(doll.floor() > -0.5);
         // Un rayon passe là où il était.
@@ -1247,7 +1272,7 @@ mod tests {
             let mut doll = Doll::new(&ragdoll, &skeleton, &pose, None).unwrap();
             doll.push([0.0, 0.0, 60.0], [way * 1_500.0, 0.0, 0.0]);
             let solid = floor();
-            fall(&mut doll, Surroundings { solid: &solid, ground: None });
+            fall(&mut doll, Surroundings { solid: &solid, ground: None, sill: None });
             assert!(doll.heart()[0] * way > 5.0, "poussé vers {way}, tombé en {:?}", doll.heart());
         }
     }
@@ -1259,7 +1284,7 @@ mod tests {
         let mut doll = Doll::new(&ragdoll, &skeleton, &pose, None).unwrap();
         doll.push([0.0, 0.0, 120.0], [2_000.0, 1_000.0, 0.0]);
         let solid = floor();
-        let around = Surroundings { solid: &solid, ground: None };
+        let around = Surroundings { solid: &solid, ground: None, sill: None };
         while doll.step(FRAME, around) {
             for link in &doll.links {
                 let bend = link.bend(&doll.bodies[link.child], &doll.bodies[link.parent]);
@@ -1275,7 +1300,7 @@ mod tests {
         let (ragdoll, skeleton, pose) = chain(4, 0.0, ball());
         let mut doll = Doll::new(&ragdoll, &skeleton, &pose, None).unwrap();
         doll.push([0.0, 0.0, 40.0], [20_000.0, 0.0, 0.0]);
-        let around = Surroundings { solid: &solid, ground: None };
+        let around = Surroundings { solid: &solid, ground: None, sill: None };
         for _ in 0..40 {
             doll.step(FRAME, around);
             let ends = doll.bodies.iter().flat_map(|b| b.probes.iter().map(|p| add(b.position, spun(b.turn, p.local))[0]));
@@ -1292,7 +1317,7 @@ mod tests {
         let solid = CollisionWorld::default();
         let mut doll = Doll::new(&ragdoll, &skeleton, &pose, None).unwrap();
         doll.push([2_000.0, 2_000.0, 100.0], [500.0, 0.0, 0.0]);
-        fall(&mut doll, Surroundings { solid: &solid, ground: Some(&field) });
+        fall(&mut doll, Surroundings { solid: &solid, ground: Some(&field), sill: None });
         assert!((39.5..42.0).contains(&doll.floor()), "{}", doll.floor());
     }
 
@@ -1302,7 +1327,7 @@ mod tests {
         let (ragdoll, skeleton, pose) = chain(3, 1.0, ball());
         let mut doll = Doll::new(&ragdoll, &skeleton, &pose, None).unwrap();
         let solid = floor();
-        let around = Surroundings { solid: &solid, ground: None };
+        let around = Surroundings { solid: &solid, ground: None, sill: None };
         doll.push([0.0, 0.0, 50.0], [300.0, 0.0, 0.0]);
         fall(&mut doll, around);
         let before = doll.pose(&skeleton, &NifTransform::identity());
@@ -1346,7 +1371,7 @@ mod tests {
         let mut paths = vec![crate::render::world::SKELETON_MESH.to_string()];
         paths.extend(vfs.find(r"meshes\").into_iter().filter(|p| p.ends_with(r"\skeleton.nif") && p.contains(r"creatures\")));
         let solid = floor();
-        let around = Surroundings { solid: &solid, ground: None };
+        let around = Surroundings { solid: &solid, ground: None, sill: None };
         let mut wrong = Vec::new();
         for path in &paths {
             let bytes = vfs.read(path).unwrap();

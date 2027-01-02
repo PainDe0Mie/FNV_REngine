@@ -164,7 +164,9 @@ impl App {
     /// Ce qui reste d'un coup de près porté depuis `from`, entre 0 et 1, une fois paré.
     pub(crate) fn parry(&mut self, from: [f32; 3]) -> f32 {
         let Some(forward) = self.renderer.as_ref().map(|r| r.camera().forward()) else { return 1.0 };
-        if self.brawl.guard < 1.0 || !in_front(self.player.feet, forward, from) {
+        // Le regard est celui d'ici, même quand le coup vient de l'autre côté d'une porte.
+        let (feet, from) = (self.felt(self.player.feet), self.felt(from));
+        if self.brawl.guard < 1.0 || !in_front(feet, forward, from) {
             return 1.0;
         }
         let form = in_hand(&self.scene.machine);
@@ -172,7 +174,7 @@ impl App {
         let (code, sound) = (if weapon.anim_type == 0 { UNARMED } else { MELEE }, weapon.sound_block);
         let skill = self.scene.machine.player().values.get(&code).copied().unwrap_or(0.0);
         let kept = held_back(&self.scene.contents, skill);
-        self.audio.play_at(sound, self.player.feet);
+        self.audio.play_at(sound, feet);
         match self.third_person {
             true => {
                 if let Some(vfs) = self.vfs.clone() {

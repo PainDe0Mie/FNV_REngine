@@ -70,6 +70,7 @@ mod brawl;
 mod chatter;
 mod commute;
 mod company;
+mod crossfire;
 mod arms;
 mod blast;
 mod breakage;
@@ -728,6 +729,8 @@ struct Scene {
     debris: render::debris::Debris,
     /// Ce que le joueur a jeté dehors.
     strays: render::debris::Debris,
+    /// Les deux côtés de la porte ouverte sur un autre lieu : voir [`Scene::sill`].
+    sills: Option<[(u32, render::doorway::Doorway); 2]>,
     /// Les portes, les couvercles et les leviers du dehors.
     fixtures: render::fixtures::Fixtures,
     /// Ce que les scripts y font paraître et disparaître.
@@ -810,8 +813,12 @@ impl Scene {
                 dialogue.and_then(game::dialogue::Dialogue::expression),
                 dialogue.and_then(game::dialogue::Dialogue::partner),
             );
+            // Par une porte ou une fenêtre, on est ailleurs dans le repère de ce lieu-là.
+            let eye = renderer.camera().position;
+            let eye = if place == self.here { eye } else { renderer.carried_eye().unwrap_or(eye) };
             cast.sync(
                 renderer,
+                eye,
                 |reference| machine.is_present(reference) && machine.is_at(reference, place) && !machine.is_veiled(reference),
                 |reference| machine.is_dead(reference),
                 |reference| machine.health_fraction(reference),
@@ -830,14 +837,19 @@ impl Scene {
 
     /// Les habitants d'ici, sans y toucher.
     fn cast_seen(&self) -> Option<&render::world::Cast> {
-        match self.here {
-            0 => self.cast.as_ref(),
-            cell => self.interiors.get(&cell).and_then(|mounted| mounted.cast.as_ref()),
-        }
+        self.cast_at(self.here)
     }
 
     fn cast_here(&mut self) -> Option<&mut render::world::Cast> {
         self.cast_of(self.here)
+    }
+
+    /// Les habitants de ce lieu, sans y toucher.
+    fn cast_at(&self, place: u32) -> Option<&render::world::Cast> {
+        match place {
+            0 => self.cast.as_ref(),
+            cell => self.interiors.get(&cell).and_then(|mounted| mounted.cast.as_ref()),
+        }
     }
 
     fn cast_of(&mut self, place: u32) -> Option<&mut render::world::Cast> {
@@ -976,6 +988,7 @@ fn load_scene(
                         physics: loaded.physics,
                         debris: loaded.debris,
                         strays: loaded.strays,
+                        sills: None,
                         fixtures: loaded.fixtures,
                         props: loaded.props,
                         movement: loaded.movement,
@@ -4824,6 +4837,7 @@ impl App {
             if !flying && self.player.on_ground && !self.player.swimming && self.seated.is_none() && self.wake.is_none() {
                 renderer.brush_grass(walker.feet, walker.velocity);
             }
+            self.scene.sills = self.passage.as_ref().map(passage::Passage::sides);
             self.scene.tick_loose(renderer, walker, dt);
             // Dans la Mojave comme sous un toit, chacun se heurte au décor de son lieu.
             let hour = self.scene.sky.hour();
@@ -4834,7 +4848,9 @@ impl App {
             }
             // Et ceux de l'autre côté d'une fenêtre, le temps qu'elle les montre.
             let beyond = self.passage.as_ref().map(passage::Passage::beyond);
-            if let Some(eye) = renderer.eye_beyond() {
+            // Dos à la porte, ceux qui s'y battent continuent d'avancer.
+            let fought = beyond.filter(|_| self.hostiles.fought_beyond).and_then(|_| renderer.carried_eye());
+            if let Some(eye) = renderer.eye_beyond().or(fought) {
                 self.scene.animate_beyond(renderer, eye, dt, beyond);
             } else if let Some(place) = beyond {
                 // Dos à la porte ouverte, un compagnon la passe : se retourner ne doit pas montrer son double.
@@ -4939,6 +4955,7 @@ impl App {
             self.tick_strays();
             self.tick_weapon(dt);
             self.tick_charges(dt);
+            self.tick_loose_beyond(dt);
             self.tick_planted(dt);
             self.tick_gore(dt);
             self.tick_stealth(dt);

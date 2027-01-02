@@ -208,6 +208,9 @@ fn case_of(at: [f32; 3]) -> Case {
     ((at[0] / CASE).floor() as i32, (at[1] / CASE).floor() as i32)
 }
 
+/// L'ouverture d'une porte, en deux triangles.
+pub type Pane = [[[f32; 3]; 3]; 2];
+
 /// Les corps libres de la zone chargée.
 #[derive(Default)]
 pub struct PhysicsWorld {
@@ -227,6 +230,8 @@ pub struct PhysicsWorld {
     first: u32,
     /// Des débris, qui se traversent entre eux.
     solitary: bool,
+    /// Voir [`Self::bar`].
+    sill: Option<Pane>,
     /// Les numéros rendus par [`Self::discard`].
     spare: Vec<u32>,
 }
@@ -234,6 +239,15 @@ pub struct PhysicsWorld {
 impl PhysicsWorld {
     pub fn new(gravity: f32) -> Self {
         Self { gravity, ..Self::default() }
+    }
+
+    /// Retient les objets à cette ouverture, ou les laisse passer. Une porte ouverte sur un autre lieu
+    /// n'a rien derrière elle dans celui-ci : une boîte poussée au travers y tomberait sans fin.
+    pub fn bar(&mut self, sill: Option<Pane>) {
+        if self.sill != sill {
+            self.sill = sill;
+            self.active.iter().for_each(|&index| self.bodies[index].walls.clear());
+        }
     }
 
     /// Inscrit une référence libre de bouger et renvoie son numéro.
@@ -649,7 +663,8 @@ impl PhysicsWorld {
     fn substep(&mut self, h: f32, world: &CollisionWorld, ground: Option<&HeightField>, gravity: f32) {
         self.active.sort_unstable();
         let homes: Vec<(usize, Case)> = self.active.iter().map(|&i| (i, case_of(self.bodies[i].position))).collect();
-        self.each_active(|body| body.integrate(h, world, gravity));
+        let sill = self.sill;
+        self.each_active(|body| body.integrate(h, world, sill, gravity));
         for (index, from) in homes {
             self.refile(index, from);
         }
@@ -809,7 +824,7 @@ impl Solid {
         self.supported |= floats;
     }
 
-    fn integrate(&mut self, dt: f32, world: &CollisionWorld, gravity: f32) {
+    fn integrate(&mut self, dt: f32, world: &CollisionWorld, sill: Option<Pane>, gravity: f32) {
         let body = self;
         body.supported = false;
         body.velocity[2] -= gravity * dt;
@@ -822,7 +837,7 @@ impl Solid {
         // les coins rapides et les arrêter du bon côté, à portée du solveur.
         let reach = CONTACT_RADIUS * 0.5;
         let far = dot(travel, travel).sqrt();
-        body.walls.gather(world, body.position, body.radius, far);
+        body.walls.gather(world, sill, body.position, body.radius, far);
         let motion = far + body.radius * dot(body.spin, body.spin).sqrt() * dt;
         if motion > reach {
             for corner in body.local_corners() {
@@ -1105,7 +1120,7 @@ mod tests {
         let far = solid.place(shape, [9000.0, 0.0, 0.0], turn, 1.0);
         let mut walls = walls::Walls::default();
         let mut way = |solid: &CollisionWorld| {
-            walls.gather(solid, [0.0; 3], 5.0, 1.0);
+            walls.gather(solid, None, [0.0; 3], 5.0, 1.0);
             walls.clear_way([0.0; 3], [40.0, 0.0, 0.0])
         };
         assert_eq!(way(&solid), Some(0.5));

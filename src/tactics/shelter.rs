@@ -96,7 +96,7 @@ impl App {
         built.into_iter().take(LOOKS).chain(plain).map(|(at, _)| at).find(|&at| {
             flat(at, foe) > CLOSE
                 && !residents.iter().any(|&(who, place)| who != actor && flat(place, at) < ELBOW_ROOM)
-                && beside(at, foe).iter().all(|&spot| !self.in_sight(raise(spot), foe))
+                && beside(at, foe).iter().all(|&spot| !self.sees_foe(raise(spot), foe))
         })
     }
 
@@ -115,7 +115,7 @@ impl App {
             false => shelter.patience -= dt,
         }
         // Pris à revers, ou l'attente finie : il ressort. La poursuite le ramène là d'où il peut tirer.
-        let exposed = shelter.there && self.in_sight(raise(feet), foe);
+        let exposed = shelter.there && self.sees_foe(raise(feet), foe);
         let over = match () {
             _ if exposed => Some("on le voit"),
             _ if flat(feet, foe) < CLOSE => Some("l'adversaire est sur lui"),

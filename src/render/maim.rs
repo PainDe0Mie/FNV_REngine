@@ -524,7 +524,7 @@ mod shot_tests {
             rigs, [], &|_| None, &Default::default(), people, 0, &|_| (0.0, 0.0), Arc::new(Navigation::build(&[])),
         );
         let solid = CollisionWorld::default();
-        let around = Surroundings { solid: &solid, ground: None };
+        let around = Surroundings { solid: &solid, ground: None, sill: None };
         cast.tumble([0.0; 3], 0.0, around, &laid, &[]);
         let [_, y, z] = cast.morgue.corpses[&0].doll.heart();
         let (eye, way) = ([0.0, y, z], [1.0, 0.0, 0.0]);

@@ -2873,6 +2873,10 @@ impl Renderer {
         night::Lighting::new(&self.atmosphere).apply(&mut sky, &self.atmosphere);
         uniform.opening = [-1.0, sky.horizon[0] * day, sky.horizon[1] * day, sky.horizon[2] * day];
         uniform.door = view.door.unwrap_or_default();
+        // Une grenade lancée dans la pièce l'éclaire, et un coup de feu tiré du seuil aussi.
+        if view.door.is_some() {
+            self.effects.bursts.light(&mut uniform, Some(&outlook.looks[view.look].seam));
+        }
         self.queue.write_buffer(buffer, 0, bytemuck::bytes_of(&uniform));
         uniform
     }
@@ -2897,7 +2901,7 @@ impl Renderer {
             self.bounce_beyond.write(&mut uniform, place);
         } else {
             self.bounce.write(&mut uniform, place);
-            self.effects.bursts.light(&mut uniform);
+            self.effects.bursts.light(&mut uniform, None);
         }
         uniform.light_count[1] = f32::from(self.normal_maps);
         uniform.light_count[2] = f32::from(self.reflections);
@@ -4009,6 +4013,7 @@ impl Renderer {
         self.camera.position = seam.carry(self.camera.position);
         self.camera.yaw += seam.turn();
         self.temporal.carry(seam, self.here);
+        self.effects.carry(seam);
         self.swap_lights();
     }
 
@@ -4641,6 +4646,10 @@ impl Renderer {
         if let Some(view) = self.beyond.iter().find(|view| view.door.is_some()) {
             self.encode_threshold(encoder, main, through, view, size);
             stats.draw_calls += 1;
+            if self.effects.any() {
+                let mut pass = water::add_to(encoder, main);
+                self.effects.draw(&mut pass, &self.camera_bind_group, &mut stats);
+            }
         }
         stats
     }
@@ -4956,7 +4965,10 @@ impl Renderer {
                 pass.set_bind_group(3, &targets.water.bind, &[]);
                 self.effects.mist.draw(&mut pass, stats);
             }
-            self.effects.draw(&mut pass, frame, stats);
+            // Par une porte ouverte, les gerbes de l'autre lieu attendent qu'il ait sa vraie profondeur.
+            if !self.beyond.iter().any(|view| view.door.is_some()) {
+                self.effects.draw(&mut pass, frame, stats);
+            }
         }
     }
 

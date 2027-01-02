@@ -159,6 +159,15 @@ impl Bursts {
         self.tracks.clear();
     }
 
+    /// Le joueur passe une porte ouverte : tout reste où il le voyait.
+    fn carry(&mut self, seam: &super::windows::Seam) {
+        for event in &mut self.events {
+            (event.at, event.normal) = (seam.carry(event.at), seam.outward(event.normal));
+        }
+        self.blood.carry(seam);
+        self.tracks.carry(seam);
+    }
+
     fn emit(&mut self, kind: Effect, at: V, normal: V, age: f32, mark: bool) {
         let norm = dot(normal, normal);
         if !at.iter().all(|v| v.is_finite()) || !norm.is_finite() || norm < 1e-10 {
@@ -200,7 +209,9 @@ impl Bursts {
 
     /// L'éclair éclaire aussi le mur voisin. Ne jamais retirer une lumière
     /// du décor pour lui faire une place dans la liste du shader.
-    pub(super) fn light(&self, frame: &mut FrameUniform) {
+    ///
+    /// `through` : le lieu éclairé est celui que montre une porte ouverte, et les éclairs y sont portés.
+    pub(super) fn light(&self, frame: &mut FrameUniform, through: Option<&super::windows::Seam>) {
         for e in self.events.iter().rev() {
             let (radius, power, duration) = match e.kind {
                 Effect::Muzzle => (260., 4., 0.065),
@@ -216,7 +227,8 @@ impl Bursts {
                 break;
             }
             let color = power * (1. - e.age / duration).powi(2);
-            frame.light_position[i] = [e.at[0], e.at[1], e.at[2], radius];
+            let [x, y, z] = through.map_or(e.at, |seam| seam.carry(e.at));
+            frame.light_position[i] = [x, y, z, radius];
             let tone = match e.look {
                 Look::Pulse => [0.3, 0.6, 1.],
                 Look::Plasma => [0.25, 1., 0.35],
@@ -594,6 +606,15 @@ impl Effects {
         }
     }
 
+    pub(super) fn carry(&mut self, seam: &super::windows::Seam) {
+        self.bursts.carry(seam);
+    }
+
+    /// Y a-t-il quelque chose à montrer à cette image ?
+    pub(super) fn any(&self) -> bool {
+        !self.bursts.sprites.is_empty()
+    }
+
     pub(super) fn draw<'a>(
         &'a self,
         pass: &mut wgpu::RenderPass<'a>,
@@ -717,18 +738,18 @@ mod tests {
         let mut f = FrameUniform::new();
         f.light_count[0] = (MAX_LIGHTS - 1) as f32;
         f.light_position[0] = [42.; 4];
-        b.light(&mut f);
+        b.light(&mut f, None);
         assert_eq!(f.light_count[0], MAX_LIGHTS as f32);
         assert_eq!(f.light_position[0], [42.; 4]);
         assert_eq!(f.light_position[MAX_LIGHTS - 1][0], 24.);
         b.advance(0.1);
         let mut next = FrameUniform::new();
-        b.light(&mut next);
+        b.light(&mut next, None);
         assert_eq!(next.light_count[0], 1.);
         assert!(next.light_color[0][0] < f.light_color[MAX_LIGHTS - 1][0]);
         b.advance(0.2);
         let mut end = FrameUniform::new();
-        b.light(&mut end);
+        b.light(&mut end, None);
         assert_eq!(end.light_count[0], 0.);
     }
 

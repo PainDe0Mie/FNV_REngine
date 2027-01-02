@@ -44,11 +44,13 @@ impl Scene {
 
     /// Fait avancer les objets libres et les débris de l'endroit où l'on est.
     pub(crate) fn tick_loose(&mut self, renderer: &mut Renderer, walker: Walker, dt: f32) {
+        let sill = self.sill();
         let (physics, reachables, solid, ground) = match self.interiors.get_mut(&self.here) {
             Some(m) => (&mut m.physics, &mut m.reachables, &m.collision, m.relief.as_ref()),
             None => (&mut self.physics, &mut self.reachables, &self.collision, Some(&self.heights)),
         };
         physics.flood(|x, y| renderer.water_height_at(x, y));
+        physics.bar(sill);
         physics.step(dt, walker, solid, ground);
         for &body in physics.moved() {
             let bounds = physics.bounding_sphere(body);
@@ -64,7 +66,28 @@ impl Scene {
             Some(m) => (&mut m.strays, &m.collision, m.relief.as_ref()),
             None => (&mut self.strays, &self.collision, Some(&self.heights)),
         };
+        strays.bar(sill);
         strays.step(renderer, dt, walker, solid, ground);
+    }
+
+    /// La même chose là où personne ne marche : de l'autre côté d'une porte ouverte. L'eau que connaît le
+    /// renderer est celle du lieu où est le joueur, et rien ne flotte donc ici.
+    pub(crate) fn tick_loose_unattended(&mut self, renderer: &mut Renderer, eye: [f32; 3], dt: f32) {
+        let walker = Walker { feet: eye, radius: 0.0, height: 0.0, velocity: [0.0; 3] };
+        let sill = self.sill();
+        let (physics, reachables, solid, ground) = match self.interiors.get_mut(&self.here) {
+            Some(m) => (&mut m.physics, &mut m.reachables, &m.collision, m.relief.as_ref()),
+            None => (&mut self.physics, &mut self.reachables, &self.collision, Some(&self.heights)),
+        };
+        physics.bar(sill);
+        physics.step(dt, walker, solid, ground);
+        for &body in physics.moved() {
+            let bounds = physics.bounding_sphere(body);
+            reachables.move_body(body, bounds.0);
+            renderer.move_body(physics.handle(body), physics.model_matrix(body), bounds);
+        }
+        let (debris, solid, ground) = self.wreckage();
+        debris.step(renderer, dt, walker, solid, ground);
     }
 
     /// Ce que le joueur a jeté là où il est.
@@ -147,9 +170,12 @@ impl App {
         renderer.hide_body(self.scene.loose().handle(body));
         self.hidden.extend(form);
         self.scene.wreckage().0.shatter(renderer, &vfs, &contents, &model, pose, drift, at, way);
-        renderer.emit(Effect::Glass, centre, way.map(|v| -v));
+        let (seen, back) = (self.felt(centre), self.felt_way(way.map(|v| -v)));
+        if let Some(renderer) = self.renderer.as_mut() {
+            renderer.emit(Effect::Glass, seen, back);
+        }
         let sound = contents.forms_by_name.get("cglassmedium").copied().unwrap_or(0);
-        self.audio.play_at(sound, centre);
+        self.sound_at(sound, centre);
         println!("[Physique] Brisé : {path}.");
     }
 }

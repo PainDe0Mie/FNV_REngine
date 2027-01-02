@@ -2442,6 +2442,7 @@ impl Cast {
     pub fn sync(
         &mut self,
         renderer: &mut Renderer,
+        eye: [f32; 3],
         present: impl Fn(u32) -> bool,
         dead: impl Fn(u32) -> bool,
         health: impl Fn(u32) -> f32,
@@ -2465,7 +2466,6 @@ impl Cast {
         // La première fois, chaque statue qui n'est pas debout est remise à sa place : celles des
         // désactivés au départ ont été posées au chargement comme les autres.
         let first = !std::mem::replace(&mut self.synced, true);
-        let eye = renderer.camera().position;
         self.round = (self.round + 1) % FAR_ROUND;
         for person in 0..self.crowd.people().len() {
             let who = &self.crowd.people()[person];

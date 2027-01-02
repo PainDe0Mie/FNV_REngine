@@ -191,7 +191,7 @@ impl App {
             let Some(pace) = cast.sidling_pace(actor, way.heading()) else { continue };
             let goal = cast.room(feet, way.goal(feet, aim, pace * time));
             let crowded = residents.iter().any(|&(who, at)| who != actor && flat(at, goal) < ELBOW_ROOM);
-            if flat(feet, goal) < WORTHWHILE.min(pace * time * 0.8) || crowded || !self.in_sight(raise(goal), aim) {
+            if flat(feet, goal) < WORTHWHILE.min(pace * time * 0.8) || crowded || !self.sees_foe(raise(goal), aim) {
                 continue;
             }
             self.hostiles.tactics.steps.insert(actor, Step::Going(time, goal, pace));

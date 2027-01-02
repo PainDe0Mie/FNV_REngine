@@ -46,17 +46,18 @@ pub(crate) const JOLTING: f32 = 40.0;
 impl Scene {
     /// Le décor d'ici, pour ce qui y tombe.
     pub(crate) fn surroundings(&self) -> Surroundings<'_> {
-        Surroundings { solid: self.solid(), ground: self.relief() }
+        Surroundings { solid: self.solid(), ground: self.relief(), sill: self.sill() }
     }
 
     /// Fait tomber les morts d'ici, avant de les dessiner.
     pub(crate) fn tumble(&mut self, eye: [f32; 3], dt: f32) {
         let contents = self.contents.clone();
+        let sill = self.sill();
         let (cast, around) = match self.here {
-            0 => (self.cast.as_mut(), Surroundings { solid: &self.collision, ground: Some(&self.heights) }),
+            0 => (self.cast.as_mut(), Surroundings { solid: &self.collision, ground: Some(&self.heights), sill }),
             cell => {
                 let Some(mounted) = self.interiors.get_mut(&cell) else { return };
-                (mounted.cast.as_mut(), Surroundings { solid: &mounted.collision, ground: mounted.relief.as_ref() })
+                (mounted.cast.as_mut(), Surroundings { solid: &mounted.collision, ground: mounted.relief.as_ref(), sill })
             }
         };
         let Some(cast) = cast else { return };
@@ -87,7 +88,12 @@ impl App {
         }
         let from = std::array::from_fn(|k| point[k] - direction[k]);
         let push = push(&self.scene.contents, weapon, damage, from, point);
-        if let Some(cast) = self.scene.cast_here() {
+        if let Some((cast, seam)) = self.cast_by(target) {
+            // De l'autre côté d'une porte ouverte, il est dans son repère.
+            let (point, direction, push) = match seam {
+                Some(seam) => (seam.carry(point), seam.outward(direction), seam.outward(push)),
+                None => (point, direction, push),
+            };
             cast.shove(target, point, push);
             cast.jolt(target, point, direction, damage / JOLTING);
         }

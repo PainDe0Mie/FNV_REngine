@@ -88,7 +88,7 @@ impl App {
         let gone: Vec<u32> = self.hostiles.guards.0.keys().filter(|actor| !still.contains(actor)).copied().collect();
         for actor in gone {
             self.hostiles.guards.0.remove(&actor);
-            if let Some(cast) = self.scene.cast_here() {
+            if let Some((cast, _)) = self.cast_by(actor) {
                 cast.guard(actor, 0.0);
             }
         }
@@ -123,7 +123,7 @@ impl App {
         let base = self.scene.machine.base_of(target);
         let skill = self.scene.contents.resolved_actor(base).and_then(|a| a.stats).map_or(0.0, |stats| stats.skill(code));
         let kept = held_back(&self.scene.contents, skill);
-        self.audio.play_at(sound, head);
+        self.sound_at(sound, head);
         if let Some(cast) = self.scene.cast_here() {
             cast.recoil(target);
         }

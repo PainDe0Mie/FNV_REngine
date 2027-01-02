@@ -184,7 +184,8 @@ impl App {
             return;
         }
         let residents = self.residents();
-        let place = |who: u32| residents.iter().find(|(r, _)| *r == who).map(|&(_, at)| at);
+        let beyond = self.across();
+        let place = |who: u32| residents.iter().chain(&beyond).find(|(r, _)| *r == who).map(|&(_, at)| at);
         let foes: Vec<(u32, [f32; 3])> =
             self.scene.machine.party_foes().into_iter().filter_map(|foe| Some((foe, place(foe)?))).collect();
         for who in party {
